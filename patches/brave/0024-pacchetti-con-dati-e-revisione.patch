@@ -1,5 +1,5 @@
 diff --git a/chromium_src/chrome/installer/linux/common/installer.py b/chromium_src/chrome/installer/linux/common/installer.py
-index c59def098..8c885c56e 100644
+index c59def098..0c27e73dd 100644
 --- a/chromium_src/chrome/installer/linux/common/installer.py
 +++ b/chromium_src/chrome/installer/linux/common/installer.py
 @@ -41,6 +41,13 @@ def _load_branding_and_version(
@@ -16,7 +16,7 @@ index c59def098..8c885c56e 100644
      return data
  
  
-@@ -94,4 +101,44 @@ def get_resource_artifacts(self, original_method) -> list[Artifact]:
+@@ -94,4 +101,47 @@ def get_resource_artifacts(self, original_method) -> list[Artifact]:
                  StandardPermissions.REGULAR,
              )
          )
@@ -36,6 +36,9 @@ index c59def098..8c885c56e 100644
 +        "cemdlagocoimleflkfkjoihojfainiho",
 +        "fork_adblock",
 +        "dictionaries",
++        # Chiave e configurazione del repository degli aggiornamenti, copiate da
++        # postinst (.deb) e %post (.rpm) in apt e dnf.
++        "repository",
 +    ):
 +        artifacts.append(
 +            Artifact(

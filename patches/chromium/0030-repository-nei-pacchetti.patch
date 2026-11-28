@@ -1,0 +1,83 @@
+diff --git a/chrome/installer/linux/debian/postinst b/chrome/installer/linux/debian/postinst
+index f61b7dd313..b65bde1ba5 100755
+--- a/chrome/installer/linux/debian/postinst
++++ b/chrome/installer/linux/debian/postinst
+@@ -61,10 +61,25 @@ update-alternatives --install /usr/bin/@@package_orig @@package_orig \
+ 
+ remove_udev_symlinks
+ 
+-# Don't add the Chrome repo (brave/brave-browser#54299)
++# Fork: repository degli aggiornamenti al posto di quello di Google, dai file che
++# gli script di packaging del fork mettono in @@INSTALLDIR/repository. Stessi percorsi
++# di apt.include: chiave in $GPG_FILE, sorgente in $SOURCES_FILE (@@PACKAGE.sources).
++# Come per Chrome, la sorgente si aggiunge alla prima installazione e si aggiorna se
++# c'è già; se l'utente l'ha tolta resta tolta (repo_add_once in $DEFAULTS_FILE).
++REPO_FILES="@@INSTALLDIR/repository"
++if [ -r "$REPO_FILES/apt.sources" ] && [ -n "$APT_CONFIG" ]; then
++  find_apt_sources
++  mkdir -p /usr/share/keyrings
++  install -m 644 "$REPO_FILES/chiave.gpg" "$GPG_FILE"
++  if [ ! -f "$DEFAULTS_FILE" ] || [ -f "$SOURCES_FILE" ] || \
++      grep -q '^[[:space:]]*repo_add_once="true"' "$DEFAULTS_FILE"; then
++    install -m 644 "$REPO_FILES/apt.sources" "$SOURCES_FILE"
++  fi
++  if [ ! -f "$DEFAULTS_FILE" ]; then
++    echo 'repo_add_once="false"' >"$DEFAULTS_FILE"
++  else
++    sed -i 's/^[[:space:]]*repo_add_once=.*/repo_add_once="false"/' "$DEFAULTS_FILE"
++  fi
++fi
++
+ exit 0
+-## MAIN ##
+-install_key
+-install_deb822_sources
+-remove_legacy_list
+-remove_legacy_key
+diff --git a/chrome/installer/linux/debian/postrm b/chrome/installer/linux/debian/postrm
+index 6b5a459f6d..4d4123beee 100755
+--- a/chrome/installer/linux/debian/postrm
++++ b/chrome/installer/linux/debian/postrm
+@@ -31,5 +31,6 @@ if [ -s "$DEFAULTS_FILE" ]; then
+   # In that case, future installs won't recreate it and won't get auto-updated.
+   rm "$DEFAULTS_FILE" || exit 1
+ fi
+-# Remove any Google repository added by the package.
++# Fork: chiave e sorgente del repository aggiunte da postinst.
+ uninstall_key
++clean_sources_lists
+diff --git a/chrome/installer/linux/rpm/chrome.spec.template b/chrome/installer/linux/rpm/chrome.spec.template
+index bdd7b1b128..a513062f8b 100644
+--- a/chrome/installer/linux/rpm/chrome.spec.template
++++ b/chrome/installer/linux/rpm/chrome.spec.template
+@@ -148,6 +148,21 @@ if [ "$repo_add_once" = "true" ]; then
+   done
+ fi
+ 
++# Fork: repository degli aggiornamenti al posto di quello di Google, dai file che gli
++# script di packaging del fork mettono in @@INSTALLDIR/repository. Si aggiunge alla
++# prima installazione (repo_add_once="true", scritto qui sopra) e si aggiorna se c'è
++# già; se l'utente l'ha tolto resta tolto. La chiave per la firma degli indici
++# (repo_gpgcheck) la importa dnf al primo uso, chiedendo conferma: rpm --import qui
++# non funziona, perché il database di rpm è bloccato dalla transazione in corso.
++REPO_FILES="@@INSTALLDIR/repository"
++YUM_REPO="/etc/yum.repos.d/@@PACKAGE.repo"
++if [ -r "$REPO_FILES/yum.repo" ] && [ -d /etc/yum.repos.d ]; then
++  if [ -f "$YUM_REPO" ] || grep -q '^[[:space:]]*repo_add_once="true"' "$DEFAULTS_FILE"; then
++    install -m 644 "$REPO_FILES/yum.repo" "$YUM_REPO"
++  fi
++  sed -i 's/^[[:space:]]*repo_add_once=.*/repo_add_once="false"/' "$DEFAULTS_FILE"
++fi
++
+ CHANNEL=@@channel
+ case $CHANNEL in
+   stable )
+@@ -194,6 +209,8 @@ if [ "$mode" = "uninstall" ]; then
+ 
+   %{_sbindir}/update-alternatives --remove @@package_orig \
+     /usr/bin/@@usr_bin_symlink_name
++  # Fork: repository aggiunto da %post.
++  rm -f "/etc/yum.repos.d/@@PACKAGE.repo"
+ fi
+ 
+ # On Debian we only remove when we purge. However, RPM has no equivalent to

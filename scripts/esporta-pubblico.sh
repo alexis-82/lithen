@@ -3,16 +3,14 @@
 # dall'ultimo commit (non dai file modificati e non committati), e ne fa un commit.
 #   scripts/esporta-pubblico.sh "messaggio del commit"
 # Variabile: PUBBLICO (clone del repository pubblico, predefinito ../lithen).
-# Restano fuori note di lavoro (.claude/), documentazione (docs/) e sito (site/).
-# Elenco di inclusione, non di esclusione: una cartella nuova non diventa pubblica
-# finché non viene aggiunta qui. Il push resta a mano.
+# Elenco dei file in config/pubblici.txt (note di lavoro, docs/ e site/ restano fuori).
+# Il push resta a mano.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PUBBLICO="${PUBBLICO:-$(dirname "$ROOT")/lithen}"
 MSG="${1:?messaggio del commit}"
-INCLUSI=(.gitattributes .gitignore Containerfile LICENSE NOTICE README.md
-         branding config packaging patches scripts tests)
+mapfile -t INCLUSI < <(grep -v -e '^#' -e '^$' "$ROOT/config/pubblici.txt")
 
 [[ -d "$PUBBLICO/.git" ]] || { echo "manca il clone pubblico in $PUBBLICO" >&2; exit 1; }
 [[ -z "$(git -C "$PUBBLICO" status --porcelain)" ]] || { echo "$PUBBLICO ha modifiche non committate" >&2; exit 1; }

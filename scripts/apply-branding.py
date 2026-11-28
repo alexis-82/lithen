@@ -348,8 +348,9 @@ def nomi_tecnici(git, v, risultato):
         sys.exit(f"branding.env: SCHEMA={schema!r} non valido (minuscole e cifre, non chrome o brave)")
     info = "chromium_src/chrome/installer/linux/common/brave-origin/chromium-browser.info"
     appdata = "chromium_src/chrome/installer/linux/common/brave-origin/appdata.xml.template"
-    # Nome a dominio rovesciato dal sito: https://lithen.it -> it.lithen.Lithen.
-    dominio = re.sub(r"^https?://", "", v["SITO"]).strip("/").split("/")[0]
+    # Nome a dominio rovesciato dal sito: https://www.lithen.it -> it.lithen.Lithen
+    # (senza www, che cambierebbe l'identificativo dell'app e il nome del .desktop).
+    dominio = re.sub(r"^https?://(www\.)?", "", v["SITO"]).strip("/").split("/")[0]
     rdn = ".".join(reversed(dominio.split("."))) + "." + nome
     descrizione = ("Brave Origin without automatic connections to Brave or Google: "
                    "Shields, privacy and speed of Brave, nothing else.")

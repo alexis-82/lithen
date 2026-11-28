@@ -11,10 +11,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 valore() { sed -n "s/^$1=//p" "$ROOT/branding/branding.env"; }
 PACCHETTO="$(valore NOME_PACCHETTO)"
 NOME="$(valore NOME)"
-FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/$PACCHETTO.desktop"
+DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+# Nome diverso da quello del pacchetto: in ~/.local avrebbe la precedenza sul file di
+# sistema e, con NoDisplay, toglierebbe dal menu anche il browser installato.
+FILE="$DIR/$PACCHETTO-prova.desktop"
 
 if [[ "${1:-}" == "--togli" ]]; then
-  rm -f "$FILE"
+  rm -f "$FILE" "$DIR/$PACCHETTO.desktop"   # anche il nome usato prima del 2026-11-28
   echo "tolto $FILE"
   exit 0
 fi

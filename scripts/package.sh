@@ -23,6 +23,9 @@ fi
 # Stesse patch e stesso marchio della build: i metadati dei pacchetti vengono da qui.
 "$ROOT/scripts/apply-patches.sh" > /dev/null
 python3 -I "$ROOT/scripts/apply-branding.py"
+# Chiave e configurazione del repository: postinst (.deb) e %post (.rpm) le copiano
+# in apt e dnf alla prima installazione (patch chromium/0030).
+"$ROOT/scripts/repo-config.sh" "$OUT/repository"
 
 # Ninja costruisce solo ciò che serve all'installer; gli script .deb e .rpm si
 # lanciano a mano con gli argomenti di GN, perché i nomi di uscita fissati nei

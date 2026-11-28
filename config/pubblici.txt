@@ -1,0 +1,16 @@
+# File e cartelle pubblicati: repository GitHub (scripts/esporta-pubblico.sh) e archivio
+# dei sorgenti di ogni versione sul sito (scripts/publish-release.sh). Elenco di
+# inclusione: una cartella nuova non diventa pubblica finché non viene aggiunta qui.
+# Restano fuori note di lavoro (.claude/), documentazione (docs/) e sito (site/).
+.gitattributes
+.gitignore
+Containerfile
+LICENSE
+NOTICE
+README.md
+branding
+config
+packaging
+patches
+scripts
+tests
