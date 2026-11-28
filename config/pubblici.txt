@@ -3,6 +3,7 @@
 # inclusione: una cartella nuova non diventa pubblica finché non viene aggiunta qui.
 # Restano fuori note di lavoro (.claude/), documentazione (docs/) e sito (site/).
 .gitattributes
+.github
 .gitignore
 Containerfile
 LICENSE

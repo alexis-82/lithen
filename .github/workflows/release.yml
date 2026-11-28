@@ -1,0 +1,71 @@
+# Release GitHub del repository pubblico: a ogni push su main legge la versione da
+# config/version.env (tag di Brave e LITHEN_REVISION). Se la release di quella versione
+# non esiste ancora, crea il tag v<versione> e la release con l'archivio dei sorgenti
+# (stesso nome di quello sul sito) e il suo SHA256. Se esiste già, non fa nulla.
+# Il file sta nel repository principale ed esce con scripts/esporta-pubblico.sh:
+# nel repository privato il job viene saltato.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'alexis-82/lithen'
+    runs-on: ubuntu-24.04
+    steps:
+      # Versione esatta, fissata al commit (actions/checkout v7.0.1).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Versione
+        id: versione
+        run: |
+          . config/version.env
+          echo "versione=${BRAVE_CORE_TAG#v}-${LITHEN_REVISION}" >> "$GITHUB_OUTPUT"
+          echo "brave=$BRAVE_CORE_TAG" >> "$GITHUB_OUTPUT"
+          echo "chromium=$CHROMIUM_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Release già pubblicata?
+        id: esiste
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONE: ${{ steps.versione.outputs.versione }}
+        run: |
+          if gh release view "v$VERSIONE" > /dev/null 2>&1; then
+            echo "La release v$VERSIONE esiste già: niente da fare."
+            echo "esiste=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "esiste=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Archivio e release
+        if: steps.esiste.outputs.esiste == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONE: ${{ steps.versione.outputs.versione }}
+          BRAVE: ${{ steps.versione.outputs.brave }}
+          CHROMIUM: ${{ steps.versione.outputs.chromium }}
+        run: |
+          set -euo pipefail
+          ARCHIVIO="lithen-$VERSIONE-sorgenti.tar.gz"
+          git archive --format=tar.gz --prefix="lithen-$VERSIONE/" -o "$ARCHIVIO" HEAD
+          sha256sum "$ARCHIVIO" > "$ARCHIVIO.sha256"
+          cat > note.md <<EOF
+          Patch, marchio e script di Lithen $VERSIONE.
+
+          | | |
+          |---|---|
+          | Brave (brave-core) | \`$BRAVE\` |
+          | Chromium | \`$CHROMIUM\` |
+
+          Pacchetti per Debian/Ubuntu, Fedora e Arch, con repository firmati: https://www.lithen.it/installa
+
+          Sorgenti e licenze: https://www.lithen.it/sorgenti
+          EOF
+          gh release create "v$VERSIONE" "$ARCHIVIO" "$ARCHIVIO.sha256" \
+            --target "$GITHUB_SHA" --title "Lithen $VERSIONE" --notes-file note.md
