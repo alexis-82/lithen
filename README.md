@@ -21,6 +21,7 @@
 
 - [✨ What it is](#what-it-is)
 - [🚀 Installation](#installation)
+- [💖 Support](#support)
 - [📄 License](#license)
 
 ---
@@ -44,6 +45,13 @@ Lithen is an unofficial project, not affiliated with or endorsed by Brave Softwa
 
 Packages for Debian/Ubuntu, Fedora and Arch Linux will be available soon on [lithen.it](https://lithen.it), together with signed repositories: once installed, Lithen updates together with the rest of your system.
 
+<a id="support"></a>
+## 💖 Support
+
+Lithen is free and has no ads or sponsors. If you find it useful, you can support its development with a donation:
+
+[![PayPal](https://img.shields.io/badge/PayPal-Donate-00457C?style=plastic&logo=paypal&logoColor=white)](https://paypal.me/serse82)
+
 <a id="license"></a>
 ## 📄 License
 
@@ -57,6 +65,7 @@ Lithen is free software, released under the [Mozilla Public License 2.0](LICENSE
 
 - [✨ Cos'è](#cose)
 - [🚀 Installazione](#installazione)
+- [💖 Sostieni](#sostieni)
 - [📄 Licenza](#licenza)
 
 ---
@@ -79,6 +88,13 @@ Lithen è un progetto non ufficiale, non affiliato né approvato da Brave Softwa
 ## 🚀 Installazione
 
 I pacchetti per Debian/Ubuntu, Fedora e Arch Linux saranno presto disponibili su [lithen.it](https://lithen.it), insieme a repository firmati: una volta installato, Lithen si aggiorna insieme al resto del sistema.
+
+<a id="sostieni"></a>
+## 💖 Sostieni
+
+Lithen è gratuito, senza pubblicità né sponsor. Se ti è utile, puoi sostenerne lo sviluppo con una donazione:
+
+[![PayPal](https://img.shields.io/badge/PayPal-Donate-00457C?style=plastic&logo=paypal&logoColor=white)](https://paypal.me/serse82)
 
 <a id="licenza"></a>
 ## 📄 Licenza
