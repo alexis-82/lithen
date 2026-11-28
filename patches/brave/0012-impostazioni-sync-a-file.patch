@@ -1,0 +1,853 @@
+diff --git a/browser/resources/settings/brave_sync_page/brave_sync_subpage.html b/browser/resources/settings/brave_sync_page/brave_sync_subpage.html
+index 45071b34c..25bf0e196 100644
+--- a/browser/resources/settings/brave_sync_page/brave_sync_subpage.html
++++ b/browser/resources/settings/brave_sync_page/brave_sync_subpage.html
+@@ -24,6 +24,94 @@
+     padding-inline-start: 0;
+     padding: var(--leo-spacing-2xl);
+   }
++
++  /* Fork: passi della configurazione di Sync a file. */
++  .fork-passi {
++    list-style: none;
++    margin: 0;
++    padding: 0;
++  }
++
++  .fork-passi > li {
++    display: flex;
++    gap: 16px;
++    /* stesso rientro delle righe cr-row sopra e sotto */
++    padding: 16px var(--cr-section-padding, 20px);
++    border-top: var(--cr-separator-line);
++  }
++
++  .fork-numero {
++    flex: none;
++    width: 28px;
++    height: 28px;
++    border-radius: 50%;
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    font-weight: 700;
++    border: 2px solid var(--cr-secondary-text-color);
++    color: var(--cr-secondary-text-color);
++  }
++
++  .fork-corpo {
++    flex: 1;
++    min-width: 0;
++    display: flex;
++    flex-direction: column;
++    gap: 8px;
++  }
++
++  .fork-titolo {
++    display: flex;
++    align-items: center;
++    gap: 12px;
++    min-height: 28px;
++  }
++
++  .fork-stato {
++    font-size: 0.85em;
++    color: var(--cr-secondary-text-color);
++  }
++
++  .fork-passi > li.corrente .fork-numero {
++    background: var(--cr-button-active-bg-color, var(--leo-color-button-background));
++    border-color: transparent;
++    color: var(--leo-color-white, white);
++  }
++
++  .fork-passi > li.corrente .fork-stato {
++    color: var(--cr-link-color);
++    font-weight: 600;
++  }
++
++  .fork-passi > li.fatto .fork-numero {
++    border-color: var(--cr-link-color);
++    color: var(--cr-link-color);
++  }
++
++  .fork-passi > li.in-attesa {
++    opacity: 0.6;
++  }
++
++  .fork-scelta {
++    display: flex;
++    align-items: center;
++    justify-content: space-between;
++    gap: 16px;
++  }
++
++  .fork-azioni {
++    display: flex;
++    justify-content: flex-end;
++  }
++
++  .fork-azioni-fondo {
++    gap: 8px;
++  }
++
++  .fork-errore:empty {
++    display: none;
++  }
+ </style>
+ 
+ <settings-subpage
+@@ -59,8 +147,192 @@
+   <!-- Page ends here if sync is disabled -->
+   <div id="sync-separator" hidden="[[!syncSectionDisabled_]]"></div>
+ 
++  <!-- Fork: Sync a file al posto della catena di Brave. Configurazione a passi
++       (file, riavvio, passphrase), poi una vista compatta. -->
++  <div id="sync-section">
++    <div class="cr-row first">
++      <div class="flex cr-padded-text">
++        <div>Sincronizzazione tramite un file</div>
++        <div class="secondary">
++          Segnalibri, password e impostazioni passano da un file cifrato in una
++          cartella sincronizzata, ad esempio Nextcloud. Usa un solo browser alla
++          volta.
++        </div>
++      </div>
++    </div>
++
++    <template is="dom-if" if="[[localSyncShowSteps_(localSyncStep_)]]" restamp>
++      <ol class="fork-passi">
++        <li class$="[[localSyncStepClass_(1, localSyncStep_)]]">
++          <span class="fork-numero">1</span>
++          <div class="fork-corpo">
++            <div class="fork-titolo">
++              File di sincronizzazione
++              <span class="fork-stato">[[localSyncStepLabel_(1, localSyncStep_)]]</span>
++            </div>
++            <template is="dom-if" if="[[localSyncIsStep_('file', localSyncStep_)]]" restamp>
++              <div class="fork-scelta">
++                <div class="secondary">
++                  Primo computer: crea il file in una cartella sincronizzata.
++                </div>
++                <cr-button class="action-button" on-click="onLocalSyncCreate_">
++                  Crea nuovo file…
++                </cr-button>
++              </div>
++              <div class="fork-scelta">
++                <div class="secondary">
++                  Altri computer: scegli il file creato sul primo.
++                </div>
++                <cr-button on-click="onLocalSyncUseExisting_">
++                  Usa file esistente…
++                </cr-button>
++              </div>
++              <cr-button hidden="[[!localSyncChanging_]]"
++                  on-click="onLocalSyncChangeCancel_">Annulla</cr-button>
++            </template>
++            <template is="dom-if" if="[[!localSyncIsStep_('file', localSyncStep_)]]" restamp>
++              <div class="secondary">[[localSync_.path]]</div>
++            </template>
++          </div>
++        </li>
++
++        <li class$="[[localSyncStepClass_(2, localSyncStep_)]]">
++          <span class="fork-numero">2</span>
++          <div class="fork-corpo">
++            <div class="fork-titolo">
++              Riavvia Lithen
++              <span class="fork-stato">[[localSyncStepLabel_(2, localSyncStep_)]]</span>
++            </div>
++            <div class="secondary">Serve per attivare il file scelto.</div>
++            <template is="dom-if" if="[[localSyncIsStep_('restart', localSyncStep_)]]" restamp>
++              <div class="fork-azioni">
++                <cr-button class="action-button" on-click="onLocalSyncRestart_">
++                  Riavvia ora
++                </cr-button>
++              </div>
++            </template>
++          </div>
++        </li>
++
++        <li class$="[[localSyncStepClass_(3, localSyncStep_)]]">
++          <span class="fork-numero">3</span>
++          <div class="fork-corpo">
++            <div class="fork-titolo">
++              Passphrase
++              <span class="fork-stato">[[localSyncStepLabel_(3, localSyncStep_)]]</span>
++            </div>
++            <template is="dom-if" if="[[localSyncIsStep_('starting', localSyncStep_)]]" restamp>
++              <div class="secondary">
++                Avvio della sincronizzazione, attendi qualche secondo…
++              </div>
++            </template>
++            <template is="dom-if" if="[[localSyncIsStep_('encrypting', localSyncStep_)]]" restamp>
++              <div class="secondary">
++                Passphrase impostata. Cifratura e prima scrittura nel file in
++                corso: richiede pochi secondi. Al termine compare
++                il pulsante Sincronizza ora.
++              </div>
++            </template>
++            <template is="dom-if" if="[[localSyncIsStep_('passphrase', localSyncStep_)]]" restamp>
++              <div class="secondary">[[localSyncPassphraseHelp_(localSync_)]]</div>
++              <cr-input id="localSyncPassphrase" type="password"
++                  label="Passphrase" value="{{localSyncPassphrase_}}"></cr-input>
++              <!-- Solo per una passphrase nuova: un errore di battitura si
++                   scoprirebbe solo sull'altro PC. -->
++              <cr-input id="localSyncPassphraseRepeat" type="password"
++                  label="Ripeti la passphrase"
++                  hidden="[[localSync_.passphraseRequired]]"
++                  value="{{localSyncPassphraseRepeat_}}"></cr-input>
++              <div class="secondary fork-errore">[[localSyncPassphraseError_]]</div>
++              <div class="fork-azioni">
++                <cr-button class="action-button" on-click="onLocalSyncPassphrase_">
++                  Conferma
++                </cr-button>
++              </div>
++            </template>
++            <template is="dom-if" if="[[localSyncStepBefore_(3, localSyncStep_)]]" restamp>
++              <div class="secondary">Si imposta dopo il riavvio.</div>
++            </template>
++          </div>
++        </li>
++      </ol>
++    </template>
++
++    <template is="dom-if" if="[[localSyncIsStep_('ready', localSyncStep_)]]" restamp>
++      <div class="cr-row">
++        <div class="flex cr-padded-text">
++          <div>Attiva e protetta da passphrase</div>
++          <div class="secondary">[[localSync_.path]]</div>
++          <div class="secondary">[[localSyncLastText_(localSync_)]]</div>
++        </div>
++      </div>
++      <div class="cr-row">
++        <div class="flex cr-padded-text">
++          <div>Sincronizzazione manuale</div>
++          <div class="secondary">
++            Scrive nel file le modifiche di questo browser e carica subito quelle
++            fatte su un altro computer. Senza, Lithen rilegge il file da solo ogni
++            8 ore o al riavvio.
++          </div>
++          <div class="secondary" hidden="[[!localSyncNowMessage_]]">
++            <b>[[localSyncNowMessage_]]</b>
++          </div>
++        </div>
++        <cr-button class="action-button" on-click="onLocalSyncNow_"
++            disabled="[[localSyncNowBusy_]]">Sincronizza ora</cr-button>
++      </div>
++      <div class="cr-row fork-azioni-fondo">
++        <cr-button on-click="onLocalSyncChange_">Cambia file…</cr-button>
++        <cr-button on-click="onLocalSyncDisable_">Disattiva</cr-button>
++      </div>
++    </template>
++
++    <template is="dom-if" if="[[localSyncIsStep_('missing', localSyncStep_)]]" restamp>
++      <div class="cr-row">
++        <div class="flex cr-padded-text">
++          <div>Il file di sincronizzazione non si trova</div>
++          <div class="secondary">[[localSync_.path]]</div>
++          <div class="secondary">
++            Se l'hai cancellato o spostato, scegli il file nella nuova posizione
++            o creane uno nuovo. Se su questo computer hai scelto un file creato
++            su un altro, aspetta che il client cloud lo scarichi: la pagina si
++            aggiorna da sola.
++          </div>
++        </div>
++      </div>
++      <div class="cr-row fork-azioni-fondo">
++        <cr-button class="action-button" on-click="onLocalSyncChange_">
++          Cambia file…
++        </cr-button>
++        <cr-button on-click="onLocalSyncDisable_">Disattiva</cr-button>
++      </div>
++    </template>
++
++    <template is="dom-if" if="[[localSyncIsStep_('disabling', localSyncStep_)]]" restamp>
++      <div class="cr-row">
++        <div class="flex cr-padded-text">
++          <div>Sync a file disattivata</div>
++          <div class="secondary">Riavvia Lithen per completare.</div>
++        </div>
++        <cr-button class="action-button" on-click="onLocalSyncRestart_">
++          Riavvia ora
++        </cr-button>
++      </div>
++    </template>
++  </div>
++
++  <cr-dialog id="localSyncDialog">
++    <div slot="title">[[localSyncDialogTitle_]]</div>
++    <div slot="body">[[localSyncDialogText_]]</div>
++    <div slot="button-container">
++      <cr-button class="action-button" on-click="onLocalSyncDialogOk_">
++        OK
++      </cr-button>
++    </div>
++  </cr-dialog>
++
+   <!-- Non-disabled content (setup or configure) -->
+-  <template is="dom-if" if="[[!syncSectionDisabled_]]">
++  <template is="dom-if" if="[[false]]">
+     <div id="sync-section">
+       <div id="sync-page-loading"
+         hidden$="[[!isStatus_('spinner', pageStatus_)]]">
+diff --git a/browser/resources/settings/brave_sync_page/brave_sync_subpage.ts b/browser/resources/settings/brave_sync_page/brave_sync_subpage.ts
+index 80bb41684..dc6cf4327 100644
+--- a/browser/resources/settings/brave_sync_page/brave_sync_subpage.ts
++++ b/browser/resources/settings/brave_sync_page/brave_sync_subpage.ts
+@@ -4,7 +4,9 @@
+ // you can obtain one at https://mozilla.org/MPL/2.0/.
+ 
+ import 'chrome://resources/cr_elements/cr_button/cr_button.js'
++import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js'
+ import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js'
++import 'chrome://resources/cr_elements/cr_input/cr_input.js'
+ import 'chrome://resources/cr_elements/icons.html.js'
+ import 'chrome://resources/cr_elements/cr_shared_style.css.js'
+ import 'chrome://resources/cr_elements/cr_shared_vars.css.js'
+@@ -19,8 +21,10 @@ import {
+   SyncBrowserProxyImpl
+ } from '/shared/settings/people_page/sync_browser_proxy.js'
+ 
++import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js'
+ import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js'
+ import {assert} from 'chrome://resources/js/assert.js'
++import {sendWithPromise} from 'chrome://resources/js/cr.js'
+ import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js'
+ 
+ import {RouteObserverMixin, Router} from '../router.js'
+@@ -38,6 +42,17 @@ type PageStatus = 'configure' | 'setup' | 'spinner'
+ const SettingBraveSyncSubpageBase =
+   I18nMixin(RouteObserverMixin(PolymerElement))
+ 
++interface LocalSyncStatus {
++  enabled: boolean
++  path: string
++  active: boolean
++  engineReady: boolean
++  passphraseRequired: boolean
++  hasPassphrase: boolean
++  lastSync: number
++  fileExists: boolean
++}
++
+ class SettingBraveSyncSubpage extends SettingBraveSyncSubpageBase {
+   static get is() {
+     return 'settings-brave-sync-subpage'
+@@ -49,6 +64,18 @@ class SettingBraveSyncSubpage extends SettingBraveSyncSubpageBase {
+ 
+   static get properties() {
+     return {
++      localSync_: Object,
++      localSyncNeedsRestart_: Boolean,
++      localSyncPassphrase_: String,
++      localSyncPassphraseError_: String,
++      localSyncPassphraseRepeat_: String,
++      localSyncDialogTitle_: String,
++      localSyncDialogText_: String,
++      localSyncNowMessage_: String,
++      localSyncNowBusy_: Boolean,
++      localSyncStep_: String,
++      localSyncChanging_: Boolean,
++      localSyncPassphraseSent_: Boolean,
+       pageStatus_: {
+         type: String,
+         value: 'configure',
+@@ -165,8 +192,245 @@ class SettingBraveSyncSubpage extends SettingBraveSyncSubpageBase {
+     this.onNavigateAwayFromPage_()
+   }
+ 
++  // Fork: Sync a file.
++  private declare localSync_: LocalSyncStatus
++  private declare localSyncNeedsRestart_: boolean
++  private declare localSyncPassphrase_: string
++  private declare localSyncPassphraseError_: string
++  private declare localSyncPassphraseRepeat_: string
++  private declare localSyncDialogTitle_: string
++  private declare localSyncDialogText_: string
++  private declare localSyncNowMessage_: string
++  private declare localSyncNowBusy_: boolean
++  private declare localSyncStep_: string
++  private declare localSyncChanging_: boolean
++  private declare localSyncPassphraseSent_: boolean
++  private localSyncTimer_: number | null = null
++  private localSyncLastNudge_ = 0
++
++  private async refreshLocalSync_() {
++    this.localSync_ = await sendWithPromise('forkLocalSyncGetStatus')
++    this.updateLocalSyncStep_()
++    // Finché la pagina tiene aperta la configurazione di Brave, il client non
++    // configura i dati e non contatta mai il file: col Sync a file la si chiude
++    // subito, come se l'utente avesse lasciato la pagina.
++    if (this.localSync_?.enabled && this.beforeunloadCallback_) {
++      this.onNavigateAwayFromPage_()
++    }
++    // Il client può restare fermo con la passphrase in attesa di essere
++    // scritta finché qualcosa non lo risveglia: lo si sollecita a intervalli.
++    if (this.localSyncStep_ === 'encrypting' &&
++        Date.now() - this.localSyncLastNudge_ > 15000) {
++      this.nudgeLocalSync_()
++    }
++  }
++
++  private nudgeLocalSync_() {
++    this.localSyncLastNudge_ = Date.now()
++    sendWithPromise('forkLocalSyncNow')
++  }
++
++  // Passo della configurazione: file, riavvio, avvio del motore, passphrase;
++  // poi 'ready' (vista compatta) o 'disabling' (disattivata, manca il riavvio).
++  private updateLocalSyncStep_() {
++    const s = this.localSync_
++    let step = 'file'
++    if (s && this.localSyncNeedsRestart_) {
++      step = s.enabled ? 'restart' : 'disabling'
++    } else if (!s || !s.enabled || this.localSyncChanging_) {
++      step = 'file'
++    } else if (!s.active) {
++      step = 'restart'
++    } else if (!s.fileExists) {
++      step = 'missing'
++    } else if (!s.engineReady) {
++      step = 'starting'
++    } else if (!s.passphraseRequired && !s.hasPassphrase &&
++               this.localSyncPassphraseSent_) {
++      // Passphrase nuova accettata: arriva nel file al prossimo tentativo del
++      // client, entro pochi secondi (il server lo ferma al massimo per 2).
++      step = 'encrypting'
++    } else if (s.passphraseRequired || !s.hasPassphrase) {
++      step = 'passphrase'
++    } else {
++      step = 'ready'
++    }
++    this.localSyncStep_ = step
++  }
++
++  private static readonly kStepNumber: Record<string, number> =
++      {file: 1, restart: 2, starting: 3, passphrase: 3, encrypting: 3}
++
++  private localSyncShowSteps_(step: string) {
++    return step in SettingBraveSyncSubpage.kStepNumber
++  }
++
++  private localSyncIsStep_(name: string, step: string) {
++    return name === step
++  }
++
++  private localSyncStepBefore_(n: number, step: string) {
++    return (SettingBraveSyncSubpage.kStepNumber[step] ?? 99) < n
++  }
++
++  private localSyncStepClass_(n: number, step: string) {
++    const cur = SettingBraveSyncSubpage.kStepNumber[step] ?? 99
++    return n < cur ? 'fatto' : n === cur ? 'corrente' : 'in-attesa'
++  }
++
++  private localSyncStepLabel_(n: number, step: string) {
++    const cur = SettingBraveSyncSubpage.kStepNumber[step] ?? 99
++    if (n < cur) {
++      return 'Fatto'
++    }
++    if (n > cur) {
++      return 'In attesa'
++    }
++    return step === 'starting' || step === 'encrypting' ? 'In corso' : 'Da fare'
++  }
++
++  private localSyncPassphraseHelp_(s: LocalSyncStatus) {
++    if (s && s.passphraseRequired) {
++      return 'Inserisci la passphrase scelta sul primo computer: senza, i dati del file non si leggono.'
++    }
++    return 'Scegline una robusta, di almeno 12 caratteri, e conservala: serve su ogni altro computer e senza di essa i dati del file non si recuperano. Finché non la imposti, nel file non viene scritto nessun dato. Se hai scelto un file esistente e qui ti chiede una passphrase nuova, il file non è ancora arrivato nella cartella: aspetta che venga scaricato.'
++  }
++
++  private onLocalSyncChange_() {
++    this.localSyncChanging_ = true
++    this.updateLocalSyncStep_()
++  }
++
++  private onLocalSyncChangeCancel_() {
++    this.localSyncChanging_ = false
++    this.updateLocalSyncStep_()
++  }
++
++  private localSyncLastText_(s: LocalSyncStatus) {
++    if (!s || !s.lastSync) {
++      return 'Prima sincronizzazione in corso, attendi qualche secondo…'
++    }
++    const quando = new Date(s.lastSync)
++    const oggi = new Date()
++    const ora = quando.toLocaleTimeString('it-IT', {hour: '2-digit', minute: '2-digit'})
++    if (quando.toDateString() === oggi.toDateString()) {
++      return `Ultima sincronizzazione: oggi alle ${ora}`
++    }
++    const giorno = quando.toLocaleDateString('it-IT', {day: 'numeric', month: 'long', year: 'numeric'})
++    return `Ultima sincronizzazione: ${giorno} alle ${ora}`
++  }
++
++  // Chiede subito un ciclo di sincronizzazione e aspetta che l'ora dell'ultima
++  // sincronizzazione cambi: è l'unico segnale che il ciclo è riuscito.
++  private async onLocalSyncNow_() {
++    const prima = this.localSync_?.lastSync || 0
++    this.localSyncNowBusy_ = true
++    this.localSyncNowMessage_ = 'Sincronizzazione in corso, attendi qualche secondo…'
++    const avviata = await sendWithPromise('forkLocalSyncNow')
++    if (!avviata) {
++      this.localSyncNowBusy_ = false
++      this.localSyncNowMessage_ = 'Sync a file non è pronta: controlla lo stato qui sopra.'
++      return
++    }
++    const limite = Date.now() + 20000
++    while (Date.now() < limite) {
++      await new Promise((ok) => setTimeout(ok, 1000))
++      await this.refreshLocalSync_()
++      if ((this.localSync_?.lastSync || 0) > prima) {
++        this.localSyncNowBusy_ = false
++        const ora = new Date(this.localSync_.lastSync).toLocaleTimeString('it-IT', {hour: '2-digit', minute: '2-digit'})
++        this.localSyncNowMessage_ = `Sincronizzato alle ${ora}.`
++        return
++      }
++    }
++    this.localSyncNowBusy_ = false
++    this.localSyncNowMessage_ = 'Sincronizzazione non riuscita. Il file potrebbe essere in uso su un altro computer o in conflitto: controlla gli avvisi di Lithen e riprova.'
++  }
++
++  private async onLocalSyncChoose_(mode: string) {
++    const path = await sendWithPromise('forkLocalSyncChoose', mode)
++    if (path) {
++      this.localSyncNeedsRestart_ = true
++      this.localSyncChanging_ = false
++    }
++    await this.refreshLocalSync_()
++  }
++
++  private onLocalSyncCreate_() {
++    this.onLocalSyncChoose_('new')
++  }
++
++  private onLocalSyncUseExisting_() {
++    this.onLocalSyncChoose_('existing')
++  }
++
++  private async onLocalSyncDisable_() {
++    await sendWithPromise('forkLocalSyncDisable')
++    this.localSyncNeedsRestart_ = true
++    await this.refreshLocalSync_()
++  }
++
++  private onLocalSyncRestart_() {
++    chrome.send('forkLocalSyncRestart')
++  }
++
++  private async onLocalSyncPassphrase_() {
++    const passphrase = this.localSyncPassphrase_ || ''
++    const decifra = this.localSync_.passphraseRequired
++    if (passphrase.length < 12) {
++      this.localSyncPassphraseError_ = 'Usa almeno 12 caratteri.'
++      return
++    }
++    if (!decifra && passphrase !== (this.localSyncPassphraseRepeat_ || '')) {
++      this.localSyncPassphraseError_ = 'Le due passphrase non coincidono.'
++      return
++    }
++    const method = decifra ? 'SyncSetupSetDecryptionPassphrase' :
++                             'SyncSetupSetEncryptionPassphrase'
++    const ok = await sendWithPromise(method, passphrase)
++    this.localSyncPassphraseError_ = ok ? '' : 'Passphrase non accettata.'
++    if (ok) {
++      this.localSyncPassphrase_ = ''
++      this.localSyncPassphraseRepeat_ = ''
++      this.localSyncPassphraseSent_ = !decifra
++      this.nudgeLocalSync_()
++      // La riga della passphrase si nasconde al controllo successivo: senza
++      // conferma non si capisce se il clic su "Conferma" ha avuto effetto.
++      if (decifra) {
++        this.localSyncDialogTitle_ = 'Passphrase accettata'
++        this.localSyncDialogText_ =
++            'I dati del file vengono caricati in questo browser.'
++      } else {
++        this.localSyncDialogTitle_ = 'Passphrase impostata'
++        this.localSyncDialogText_ =
++            'Da ora i dati vengono cifrati e scritti nel file: la prima ' +
++            'scrittura richiede pochi secondi. Conserva la ' +
++            'passphrase in un posto sicuro: serve su ogni altro PC, e senza ' +
++            'di essa i dati del file non si recuperano.'
++      }
++      this.shadowRoot!.querySelector<CrDialogElement>(
++          '#localSyncDialog')!.showModal()
++    }
++    await this.refreshLocalSync_()
++  }
++
++  private onLocalSyncDialogOk_() {
++    this.shadowRoot!.querySelector<CrDialogElement>('#localSyncDialog')!.close()
++  }
++
+   override connectedCallback() {
+     super.connectedCallback()
++    this.localSyncNeedsRestart_ = false
++    this.localSyncPassphrase_ = ''
++    this.localSyncPassphraseError_ = ''
++    this.localSyncPassphraseRepeat_ = ''
++    this.localSyncNowMessage_ = ''
++    this.localSyncNowBusy_ = false
++    this.localSyncChanging_ = false
++    this.localSyncPassphraseSent_ = false
++    this.localSyncStep_ = ''
++    this.refreshLocalSync_()
++    this.localSyncTimer_ = setInterval(() => this.refreshLocalSync_(), 3000)
+     const router = Router.getInstance()
+     if (router.getCurrentRoute() === router.getRoutes().BRAVE_SYNC_SETUP) {
+       this.onNavigateToPage_()
+@@ -174,6 +438,10 @@ class SettingBraveSyncSubpage extends SettingBraveSyncSubpageBase {
+   }
+ 
+   override disconnectedCallback() {
++    if (this.localSyncTimer_ !== null) {
++      clearInterval(this.localSyncTimer_)
++      this.localSyncTimer_ = null
++    }
+     const router = Router.getInstance()
+     if (router.getRoutes().BRAVE_SYNC_SETUP.
+       contains(router.getCurrentRoute())) {
+@@ -231,7 +499,7 @@ class SettingBraveSyncSubpage extends SettingBraveSyncSubpageBase {
+   private onNavigateToPage_() {
+     const router = Router.getInstance()
+     assert(router.getCurrentRoute() === router.getRoutes().BRAVE_SYNC_SETUP)
+-    if (this.beforeunloadCallback_) {
++    if (this.beforeunloadCallback_ || this.localSync_?.enabled) {
+       return
+     }
+ 
+diff --git a/browser/ui/webui/settings/brave_sync_handler.cc b/browser/ui/webui/settings/brave_sync_handler.cc
+index 63576a26b..3891a1c2a 100644
+--- a/browser/ui/webui/settings/brave_sync_handler.cc
++++ b/browser/ui/webui/settings/brave_sync_handler.cc
+@@ -26,7 +26,15 @@
+ #include "brave/grit/brave_generated_resources.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sync/device_info_sync_service_factory.h"
++#include "base/files/file_util.h"
++#include "base/task/thread_pool.h"
++#include "chrome/browser/lifetime/application_lifetime.h"
+ #include "chrome/browser/sync/sync_service_factory.h"
++#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
++#include "components/prefs/pref_service.h"
++#include "components/sync/base/pref_names.h"
++#include "components/sync/engine/loopback_server/loopback_server.h"
++#include "content/public/browser/web_contents.h"
+ #include "components/qr_code_generator/bitmap_generator.h"
+ #include "components/sync/engine/sync_protocol_error.h"
+ #include "components/sync/service/sync_user_settings.h"
+@@ -37,6 +45,7 @@
+ #include "ui/base/clipboard/scoped_clipboard_writer.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/webui/web_ui_util.h"
++#include "ui/shell_dialogs/selected_file_info.h"
+ 
+ using brave_sync::TimeLimitedWords;
+ 
+@@ -68,10 +77,34 @@ std::string GetSyncCodeValidationErrorString(
+ 
+ BraveSyncHandler::BraveSyncHandler() : weak_ptr_factory_(this) {}
+ 
+-BraveSyncHandler::~BraveSyncHandler() = default;
++BraveSyncHandler::~BraveSyncHandler() {
++  if (select_file_dialog_) {
++    select_file_dialog_->ListenerDestroyed();
++  }
++}
+ 
+ void BraveSyncHandler::RegisterMessages() {
+   profile_ = Profile::FromWebUI(web_ui());
++  web_ui()->RegisterMessageCallback(
++      "forkLocalSyncGetStatus",
++      base::BindRepeating(&BraveSyncHandler::HandleLocalSyncGetStatus,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "forkLocalSyncChoose",
++      base::BindRepeating(&BraveSyncHandler::HandleLocalSyncChoose,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "forkLocalSyncDisable",
++      base::BindRepeating(&BraveSyncHandler::HandleLocalSyncDisable,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "forkLocalSyncRestart",
++      base::BindRepeating(&BraveSyncHandler::HandleLocalSyncRestart,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "forkLocalSyncNow",
++      base::BindRepeating(&BraveSyncHandler::HandleLocalSyncNow,
++                          base::Unretained(this)));
+   web_ui()->RegisterMessageCallback(
+       "SyncGetDeviceList",
+       base::BindRepeating(&BraveSyncHandler::HandleGetDeviceList,
+@@ -112,6 +145,123 @@ void BraveSyncHandler::RegisterMessages() {
+                           base::Unretained(this)));
+ }
+ 
++void BraveSyncHandler::HandleLocalSyncGetStatus(const base::ListValue& args) {
++  AllowJavascript();
++  PrefService* prefs = profile_->GetPrefs();
++  base::DictValue status;
++  status.Set("enabled", prefs->GetBoolean(syncer::prefs::kEnableLocalSyncBackend));
++  status.Set("path",
++             prefs->GetFilePath(syncer::prefs::kLocalSyncBackendDir).AsUTF8Unsafe());
++  syncer::SyncService* service = SyncServiceFactory::GetForProfile(profile_);
++  const bool active = service && service->IsLocalSyncEnabled();
++  status.Set("active", active);
++  status.Set("engineReady", active && service->IsEngineInitialized());
++  status.Set("passphraseRequired",
++             active && service->GetUserSettings()->IsPassphraseRequired());
++  status.Set("hasPassphrase",
++             active && service->GetUserSettings()->IsUsingExplicitPassphrase());
++  // Millisecondi dall'epoca Unix; 0 se non si è mai sincronizzato.
++  const base::Time last = active ? service->GetLastSyncedTimeForDebugging()
++                                 : base::Time();
++  status.Set("lastSync",
++             last.InMillisecondsFSinceUnixEpochIgnoringNull());
++  // Il file può sparire (cancellato, spostato, non ancora scaricato dal client
++  // cloud): la pagina lo deve dire invece di aspettare in silenzio.
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock()},
++      base::BindOnce(&base::PathExists,
++                     prefs->GetFilePath(syncer::prefs::kLocalSyncBackendDir)),
++      base::BindOnce(&BraveSyncHandler::ResolveLocalSyncStatus,
++                     weak_ptr_factory_.GetWeakPtr(), args[0].Clone(),
++                     std::move(status)));
++}
++
++void BraveSyncHandler::ResolveLocalSyncStatus(base::Value callback_id,
++                                              base::DictValue status,
++                                              bool file_exists) {
++  status.Set("fileExists", file_exists);
++  ResolveJavascriptCallback(callback_id, status);
++}
++
++// Senza notifiche dal server il client chiede aggiornamenti ogni 8 ore: il
++// pulsante "Sincronizza ora" rilegge subito il file (e vi scrive le modifiche
++// in attesa nello stesso ciclo).
++void BraveSyncHandler::HandleLocalSyncNow(const base::ListValue& args) {
++  AllowJavascript();
++  syncer::SyncService* service = SyncServiceFactory::GetForProfile(profile_);
++  const bool ok = service && service->IsLocalSyncEnabled() &&
++                  service->IsEngineInitialized();
++  if (ok) {
++    service->TriggerRefresh(
++        syncer::SyncService::TriggerRefreshSource::kLocalSync,
++        service->GetActiveDataTypes());
++  }
++  ResolveJavascriptCallback(args[0], base::Value(ok));
++}
++
++void BraveSyncHandler::HandleLocalSyncChoose(const base::ListValue& args) {
++  AllowJavascript();
++  if (select_file_dialog_) {
++    ResolveJavascriptCallback(args[0], base::Value());
++    return;
++  }
++  local_sync_callback_id_ = args[0].Clone();
++  local_sync_create_new_ = args[1].GetString() == "new";
++  content::WebContents* contents = web_ui()->GetWebContents();
++  select_file_dialog_ = ui::SelectFileDialog::Create(
++      this, std::make_unique<ChromeSelectFilePolicy>(contents));
++  ui::SelectFileDialog::FileTypeInfo file_types;
++  file_types.extensions = {{FILE_PATH_LITERAL("pb")}};
++  select_file_dialog_->SelectFile(
++      local_sync_create_new_ ? ui::SelectFileDialog::SELECT_FOLDER
++                             : ui::SelectFileDialog::SELECT_OPEN_FILE,
++      local_sync_create_new_ ? u"Cartella per il nuovo file di sincronizzazione"
++                             : u"File di sincronizzazione esistente",
++      base::FilePath(), local_sync_create_new_ ? nullptr : &file_types, 0,
++      FILE_PATH_LITERAL(""), contents->GetTopLevelNativeWindow());
++}
++
++void BraveSyncHandler::FileSelected(const ui::SelectedFileInfo& file,
++                                    int index) {
++  select_file_dialog_.reset();
++  base::FilePath path = file.path();
++  if (local_sync_create_new_) {
++    path = path.Append(FILE_PATH_LITERAL("profile.pb"));
++    // Il server crea il file solo se trova questo segnale accanto.
++    base::ThreadPool::PostTask(
++        FROM_HERE, {base::MayBlock()},
++        base::BindOnce(
++            [](const base::FilePath& file) {
++              if (!base::PathExists(file)) {
++                base::WriteFile(
++                    syncer::LoopbackServer::CreateMarkerPath(file), "");
++              }
++            },
++            path));
++  }
++  PrefService* prefs = profile_->GetPrefs();
++  prefs->SetBoolean(syncer::prefs::kEnableLocalSyncBackend, true);
++  prefs->SetFilePath(syncer::prefs::kLocalSyncBackendDir, path);
++  ResolveJavascriptCallback(local_sync_callback_id_,
++                            base::Value(path.AsUTF8Unsafe()));
++}
++
++void BraveSyncHandler::FileSelectionCanceled() {
++  select_file_dialog_.reset();
++  ResolveJavascriptCallback(local_sync_callback_id_, base::Value());
++}
++
++void BraveSyncHandler::HandleLocalSyncDisable(const base::ListValue& args) {
++  AllowJavascript();
++  profile_->GetPrefs()->SetBoolean(syncer::prefs::kEnableLocalSyncBackend,
++                                   false);
++  ResolveJavascriptCallback(args[0], base::Value(true));
++}
++
++void BraveSyncHandler::HandleLocalSyncRestart(const base::ListValue& args) {
++  chrome::AttemptRestart();
++}
++
+ void BraveSyncHandler::OnJavascriptAllowed() {
+   syncer::DeviceInfoTracker* tracker = GetDeviceInfoTracker();
+   DCHECK(tracker);
+diff --git a/browser/ui/webui/settings/brave_sync_handler.h b/browser/ui/webui/settings/brave_sync_handler.h
+index c6b334b7b..774461d20 100644
+--- a/browser/ui/webui/settings/brave_sync_handler.h
++++ b/browser/ui/webui/settings/brave_sync_handler.h
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/ui/webui/settings/settings_page_ui_handler.h"
+ #include "components/sync/engine/sync_protocol_error.h"
+ #include "components/sync_device_info/device_info_tracker.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
+ 
+ namespace syncer {
+ class DeviceInfoTracker;
+@@ -22,7 +23,8 @@ class BraveSyncServiceImpl;
+ class Profile;
+ 
+ class BraveSyncHandler : public settings::SettingsPageUIHandler,
+-                         public syncer::DeviceInfoTracker::Observer {
++                         public syncer::DeviceInfoTracker::Observer,
++                         public ui::SelectFileDialog::Listener {
+  public:
+   BraveSyncHandler();
+   BraveSyncHandler(const BraveSyncHandler&) = delete;
+@@ -50,6 +52,21 @@ class BraveSyncHandler : public settings::SettingsPageUIHandler,
+   void HandleSyncGetWordsCount(const base::ListValue& args);
+   void HandleCopySyncCodeToClipboard(const base::ListValue& args);
+ 
++  // Fork: Sync a file.
++  void HandleLocalSyncGetStatus(const base::ListValue& args);
++  void ResolveLocalSyncStatus(base::Value callback_id,
++                              base::DictValue status,
++                              bool file_exists);
++  void HandleLocalSyncChoose(const base::ListValue& args);
++  void HandleLocalSyncDisable(const base::ListValue& args);
++  void HandleLocalSyncRestart(const base::ListValue& args);
++  void HandleLocalSyncNow(const base::ListValue& args);
++  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
++  void FileSelectionCanceled() override;
++  scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
++  base::Value local_sync_callback_id_;
++  bool local_sync_create_new_ = false;
++
+   void OnResetDone(base::Value callback_id);
+   void OnAccountPermanentlyDeleted(base::Value callback_id,
+                                    const syncer::SyncProtocolError& spe);

@@ -1,0 +1,43 @@
+diff --git a/chromium_src/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chromium_src/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index cecd2fe82..0880882d6 100644
+--- a/chromium_src/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chromium_src/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -393,6 +393,9 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+       return true;
+     case IDC_OPEN_IN_CONTAINER:
+       return true;
++    case IDC_SHOW_AS_TAB:  // Lithen: vedi InitMenu().
++      return GetBrowser() &&
++             chrome::IsCommandEnabled(GetBrowser(), IDC_SHOW_AS_TAB);
+ #if BUILDFLAG(ENABLE_EMAIL_ALIASES)
+     case IDC_NEW_EMAIL_ALIAS:
+       return !!GetEmailAliasesController(GetBrowser());
+@@ -404,6 +407,11 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+ 
+ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+   switch (id) {
++    case IDC_SHOW_AS_TAB:  // Lithen: vedi InitMenu().
++      if (GetBrowser()) {
++        chrome::ExecuteCommand(GetBrowser(), IDC_SHOW_AS_TAB);
++      }
++      break;
+     case IDC_COPY_CLEAN_LINK: {
+       GURL link_url = params_.link_url;
+       if (!link_url.is_valid()) {
+@@ -912,6 +920,16 @@ void RenderViewContextMenu::InitMenu() {
+ #if BUILDFLAG(ENABLE_EMAIL_ALIASES)
+   BuildEmailAliasesMenu();
+ #endif
++
++  // Lithen: nelle finestre popup (anche le anteprime aperte con Shift+clic)
++  // la prima voce sposta la pagina in una scheda (scorciatoia Ctrl+Invio).
++  const auto* popup_browser = GetBrowser();
++  if (popup_browser &&
++      popup_browser->GetType() == BrowserWindowInterface::TYPE_POPUP &&
++      !menu_model_.GetIndexOfCommandId(IDC_SHOW_AS_TAB).has_value()) {
++    menu_model_.InsertItemWithStringIdAt(0, IDC_SHOW_AS_TAB, IDS_SHOW_AS_TAB);
++    menu_model_.InsertSeparatorAt(1, ui::NORMAL_SEPARATOR);
++  }
+ }
+ 
+ // static

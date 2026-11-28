@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Prove di Shields</title>
+<!-- Pagina di prova per il confronto con Brave (Task 18). Mette i risultati in
+     window.risultati quando ha finito (window.finito = true). -->
+<body>
+<div class="adsbygoogle" style="height:50px">annuncio adsbygoogle</div>
+<div class="ad-banner" style="height:50px">annuncio ad-banner</div>
+<div id="ad_300x250" style="height:50px">annuncio ad_300x250</div>
+<div class="advertisement" style="height:50px">annuncio advertisement</div>
+<div class="contenuto" style="height:50px">contenuto normale</div>
+<script>
+// Script di terzi noti alle liste di blocco, più uno di controllo che deve caricarsi.
+const SCRIPT = {
+  adsbygoogle: 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js',
+  gpt_doubleclick: 'https://securepubads.g.doubleclick.net/tag/js/gpt.js',
+  google_analytics: 'https://www.google-analytics.com/analytics.js',
+  gtag: 'https://www.googletagmanager.com/gtag/js?id=G-PROVA0000',
+  facebook_pixel: 'https://connect.facebook.net/en_US/fbevents.js',
+  hotjar: 'https://static.hotjar.com/c/hotjar-1.js?sv=6',
+  scorecardresearch: 'https://sb.scorecardresearch.com/beacon.js',
+  criteo: 'https://static.criteo.net/js/ld/publishertag.js',
+  taboola: 'https://cdn.taboola.com/libtrc/unip/1234567/tfa.js',
+  controllo_jquery: 'https://code.jquery.com/jquery-3.7.1.min.js',
+};
+
+function caricaScript(url) {
+  return new Promise((ok) => {
+    const s = document.createElement('script');
+    const t = setTimeout(() => ok('scaduto'), 10000);
+    s.onload = () => { clearTimeout(t); ok('caricato'); };
+    s.onerror = () => { clearTimeout(t); ok('bloccato'); };
+    s.src = url;
+    document.head.appendChild(s);
+  });
+}
+
+async function sha256(testo) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(testo));
+  return [...new Uint8Array(buf)].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function canvas() {
+  const c = document.createElement('canvas');
+  c.width = 240; c.height = 60;
+  const x = c.getContext('2d');
+  x.textBaseline = 'top'; x.font = '16px Arial';
+  x.fillStyle = '#f60'; x.fillRect(10, 10, 100, 30);
+  x.fillStyle = '#069'; x.fillText('Prova impronta ₿ 😀', 4, 20);
+  return c.toDataURL();
+}
+
+function webgl() {
+  const c = document.createElement('canvas');
+  const gl = c.getContext('webgl');
+  if (!gl) return { disponibile: false };
+  gl.clearColor(0.2, 0.4, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  const px = new Uint8Array(4 * 16);
+  gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  return {
+    disponibile: true,
+    pixel: Array.from(px).join(','),
+    renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null,
+  };
+}
+
+async function audio() {
+  const ctx = new OfflineAudioContext(1, 5000, 44100);
+  const osc = ctx.createOscillator();
+  osc.type = 'triangle'; osc.frequency.value = 1000;
+  const comp = ctx.createDynamicsCompressor();
+  osc.connect(comp); comp.connect(ctx.destination); osc.start(0);
+  const buf = await ctx.startRendering();
+  const d = buf.getChannelData(0);
+  let somma = 0;
+  for (let i = 4500; i < 5000; i++) somma += Math.abs(d[i]);
+  return somma.toString();
+}
+
+async function prove() {
+  const r = { script: {}, cosmetico: {}, impronta: {} };
+  const esiti = await Promise.all(Object.values(SCRIPT).map(caricaScript));
+  Object.keys(SCRIPT).forEach((k, i) => { r.script[k] = esiti[i]; });
+  for (const el of document.querySelectorAll('body > div')) {
+    const nome = el.id ? '#' + el.id : '.' + el.className;
+    r.cosmetico[nome] = el.offsetHeight === 0 || getComputedStyle(el).display === 'none' ? 'nascosto' : 'visibile';
+  }
+  const gl = webgl();
+  r.impronta = {
+    canvas: await sha256(canvas()),
+    webgl_pixel: gl.disponibile ? await sha256(gl.pixel) : 'non disponibile',
+    webgl_renderer: gl.renderer,
+    audio: await sha256(await audio()),
+    hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory ?? null,
+    plugins: navigator.plugins.length,
+    lingue: navigator.languages.join(','),
+    userAgent: navigator.userAgent,
+    brands: (navigator.userAgentData?.brands || []).map((b) => b.brand).join(','),
+    schermo: `${screen.width}x${screen.height}`,
+  };
+  window.risultati = r;
+  window.finito = true;
+}
+prove();
+</script>
+</body>

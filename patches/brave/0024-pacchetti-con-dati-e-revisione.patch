@@ -1,0 +1,63 @@
+diff --git a/chromium_src/chrome/installer/linux/common/installer.py b/chromium_src/chrome/installer/linux/common/installer.py
+index c59def098..8c885c56e 100644
+--- a/chromium_src/chrome/installer/linux/common/installer.py
++++ b/chromium_src/chrome/installer/linux/common/installer.py
+@@ -41,6 +41,13 @@ def _load_branding_and_version(
+     )
+     data["version"] = version
+     data["versionfull"] = version
++    # Fork: la revisione del pacchetto è LITHEN_REVISION (config/version.env),
++    # così una ripubblicazione sulla stessa versione di Brave è un aggiornamento.
++    revision = os.environ.get("LITHEN_REVISION", "")
++    if not revision.isdigit():
++        raise ValueError("LITHEN_REVISION mancante o non numerica")
++    data["package_release"] = revision
++    data["versionfull"] = f"{version}-{revision}"
+     return data
+ 
+ 
+@@ -94,4 +101,44 @@ def get_resource_artifacts(self, original_method) -> list[Artifact]:
+                 StandardPermissions.REGULAR,
+             )
+         )
++    # Fork: dati accanto al binario preparati dagli script del fork (componenti
++    # di sicurezza, dati di privacy di Brave, script di Shields, dizionari).
++    # Obbligatori: senza, il browser andrebbe in rete a cercarli o non li avrebbe.
++    for folder in (
++        "CertificateRevocation",
++        "PKIMetadata",
++        "FileTypePolicies",
++        "SafetyTips",
++        "SSLErrorAssistant",
++        "Crowd Deny",
++        "ZxcvbnData",
++        "afalakplffnnnlkncjhbmahjfjhmlkal",
++        "nlpaeekllejnmhoonlpcefpfnpbajbpe",
++        "cemdlagocoimleflkfkjoihojfainiho",
++        "fork_adblock",
++        "dictionaries",
++    ):
++        artifacts.append(
++            Artifact(
++                folder,
++                folder,
++                ArtifactType.DIRECTORY,
++                StandardPermissions.EXECUTABLE,
++            )
++        )
++    return artifacts
++
++
++# Fork: nel pacchetto l'eseguibile si chiama PROGNAME (il nome del fork, così
++# compare nei processi), ma la build lo produce come brave e brave_sandbox.
++@override_utils.override_method(InstallerConfig)
++def get_binary_artifacts(self, original_method) -> list[Artifact]:
++    artifacts = original_method(self)
++    progname = self.info_vars["PROGNAME"]
++    sources = {
++        f"{progname}.stripped": "brave.stripped",
++        f"{progname}_sandbox.stripped": "brave_sandbox.stripped",
++    }
++    for artifact in artifacts:
++        artifact.src = sources.get(str(artifact.src), artifact.src)
+     return artifacts

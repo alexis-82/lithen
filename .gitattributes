@@ -1,0 +1,8 @@
+# Fine riga LF ovunque, anche con core.autocrlf=true su Windows:
+# bash non accetta CR negli script e le patch devono restare identiche ai sorgenti.
+* text=auto eol=lf
+*.patch -text
+*.png binary
+*.ico binary
+*.webp binary
+*.woff2 binary

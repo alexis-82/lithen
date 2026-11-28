@@ -1,0 +1,7 @@
+# Pagine aperte dalla sessione di prova, una per riga, in ordine.
+# Le richieste fatte da queste pagine non vanno in ammessi.txt (vedi analizza.py).
+# {LOCALE} è una pagina servita in locale da sessione.sh: non esce in rete.
+{LOCALE}/pagina.html
+https://example.com/
+https://it.wikipedia.org/wiki/Chromium
+https://www.repubblica.it/

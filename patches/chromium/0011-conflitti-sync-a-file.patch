@@ -1,0 +1,614 @@
+diff --git a/components/sync/engine/loopback_server/loopback_server.cc b/components/sync/engine/loopback_server/loopback_server.cc
+index 631abd9..4ddd3e8 100644
+--- a/components/sync/engine/loopback_server/loopback_server.cc
++++ b/components/sync/engine/loopback_server/loopback_server.cc
+@@ -11,19 +11,33 @@
+ #include <string_view>
+ #include <utility>
+ 
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_POSIX)
++#include <signal.h>
++#endif
++
+ #include "base/containers/map_util.h"
++#include "base/containers/span.h"
+ #include "base/feature_list.h"
++#include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/format_macros.h"
++#include "base/hash/hash.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_macros.h"
++#include "base/no_destructor.h"
++#include "base/process/process_handle.h"
+ #include "base/numerics/clamped_math.h"
+ #include "base/rand_util.h"
+ #include "base/sequence_checker.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/string_util.h"
++#include "base/strings/strcat.h"
+ #include "base/strings/stringprintf.h"
++#include "base/time/time.h"
++#include "base/unguessable_token.h"
+ #include "components/sync/base/data_type.h"
+ #include "components/sync/base/features.h"
+ #include "components/sync/engine/loopback_server/loopback_server_bookmark_migration.h"
+@@ -39,6 +53,7 @@
+ #include "components/sync/protocol/sync_entity.pb.h"
+ #include "components/sync/protocol/sync_enums.pb.h"
+ #include "net/base/net_errors.h"
++#include "net/base/network_interfaces.h"
+ #include "net/http/http_status_code.h"
+ 
+ using std::string;
+@@ -264,8 +279,227 @@ bool SortByVersion(const LoopbackServerEntity* lhs,
+   return lhs->GetVersion() < rhs->GetVersion();
+ }
+ 
++// Fork: controllo dei conflitti del file.
++base::RepeatingCallback<void(LoopbackServer::FileProblem,
++                             const base::FilePath&)>&
++FileProblemCallbackStorage() {
++  static base::NoDestructor<base::RepeatingCallback<void(
++      LoopbackServer::FileProblem, const base::FilePath&)>>
++      callback;
++  return *callback;
++}
++
++void ReportFileProblem(LoopbackServer::FileProblem problem,
++                       const base::FilePath& path) {
++  LOG(WARNING) << "Sync a file: problema " << static_cast<int>(problem)
++               << " su " << path;
++  if (FileProblemCallbackStorage()) {
++    FileProblemCallbackStorage().Run(problem, path);
++  }
++}
++
++// Il file di blocco si rinnova a ogni uso e scade se il browser non è più attivo.
++constexpr base::TimeDelta kLockRefreshInterval = base::Minutes(5);
++constexpr base::TimeDelta kLockExpiry = base::Minutes(15);
++// Tempo entro cui una scrittura già avviata può non essere ancora sul disco.
++constexpr base::TimeDelta kWriteInFlightWindow = base::Seconds(10);
++
+ }  // namespace
+ 
++// static
++base::FilePath LoopbackServer::CreateMarkerPath(const base::FilePath& file) {
++  return file.AddExtensionASCII("new");
++}
++
++// I dati utente entrano nel file solo dopo che una passphrase personale li
++// protegge. Prima si accettano soltanto le impostazioni di cifratura.
++bool LoopbackServer::HasCustomPassphrase(
++    const sync_pb::CommitMessage& commit) const {
++  constexpr int kCustom = sync_pb::NigoriSpecifics::CUSTOM_PASSPHRASE;
++  for (const sync_pb::SyncEntity& entity : commit.entries()) {
++    if (entity.specifics().has_nigori() &&
++        entity.specifics().nigori().passphrase_type() == kCustom) {
++      return true;
++    }
++  }
++  for (const auto& [id, entity] : entities_) {
++    if (entity->GetDataType() == NIGORI &&
++        entity->GetSpecifics().nigori().passphrase_type() == kCustom) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// static
++void LoopbackServer::SetFileProblemCallback(FileProblemCallback callback) {
++  FileProblemCallbackStorage() = std::move(callback);
++}
++
++std::optional<uint64_t> LoopbackServer::HashOfFileOnDisk() const {
++  std::string content;
++  if (!base::ReadFileToString(persistent_file_, &content)) {
++    return std::nullopt;
++  }
++  return base::FastHash(base::as_byte_span(content));
++}
++
++bool LoopbackServer::IsInUseElsewhere() const {
++  std::string content;
++  if (!base::ReadFileToString(persistent_file_.AddExtensionASCII("lock"),
++                              &content)) {
++    return false;
++  }
++  // Formato: token, millisecondi, nome del PC, processo.
++  const std::vector<std::string> parts = base::SplitString(
++      content, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++  int64_t written_ms = 0;
++  int pid = 0;
++  if (parts.size() != 4 || parts[0] == lock_token_ ||
++      !base::StringToInt64(parts[1], &written_ms) ||
++      !base::StringToInt(parts[3], &pid)) {
++    return false;
++  }
++#if BUILDFLAG(IS_POSIX)
++  // Sullo stesso PC un processo terminato non può tenere occupato il file.
++  if (parts[2] == net::GetHostName() && kill(pid, 0) != 0) {
++    return false;
++  }
++#endif
++  const base::Time written =
++      base::Time::FromMillisecondsSinceUnixEpoch(written_ms);
++  return base::Time::Now() - written < kLockExpiry;
++}
++
++void LoopbackServer::RefreshLock() {
++  if (lock_token_.empty()) {
++    lock_token_ = base::UnguessableToken::Create().ToString();
++  }
++  const base::Time now = base::Time::Now();
++  if (now - last_lock_write_ < kLockRefreshInterval) {
++    return;
++  }
++  last_lock_write_ = now;
++  base::CreateDirectory(persistent_file_.DirName());
++  base::WriteFile(
++      persistent_file_.AddExtensionASCII("lock"),
++      base::StrCat({lock_token_, "\n",
++                    base::NumberToString(now.InMillisecondsSinceUnixEpoch()),
++                    "\n", net::GetHostName(), "\n",
++                    base::NumberToString(base::GetCurrentProcId())}));
++}
++
++void LoopbackServer::ReleaseLock() {
++  if (!lock_token_.empty() && !IsInUseElsewhere()) {
++    base::DeleteFile(persistent_file_.AddExtensionASCII("lock"));
++  }
++}
++
++// I client cloud creano copie come "profile (conflicted copy ...).pb" o
++// "profile.sync-conflict-....pb". Non vengono mai caricate: si avvisa soltanto.
++void LoopbackServer::ReportConflictedCopies() {
++  const std::string stem = persistent_file_.BaseName().RemoveExtension().value();
++  base::FileEnumerator files(persistent_file_.DirName(), /*recursive=*/false,
++                             base::FileEnumerator::FILES);
++  for (base::FilePath path = files.Next(); !path.empty(); path = files.Next()) {
++    const std::string name =
++        base::ToLowerASCII(path.BaseName().AsUTF8Unsafe());
++    // Le copie ".conflict-" sono quelle di questo browser: già segnalate.
++    const bool is_copy = base::StartsWith(name, base::ToLowerASCII(stem)) &&
++                         name.find(".conflict-") == std::string::npos &&
++                         (name.find("conflict") != std::string::npos ||
++                          name.find("conflitt") != std::string::npos);
++    if (is_copy && reported_copies_.insert(path).second) {
++      ReportFileProblem(FileProblem::kConflictedCopy, path);
++    }
++  }
++}
++
++void LoopbackServer::EnterConflict() {
++  in_conflict_ = true;
++  sync_pb::LoopbackServerProto proto;
++  SerializeState(&proto);
++  std::string data;
++  const base::FilePath copy = persistent_file_.AddExtensionASCII(
++      base::StrCat({"conflict-", base::NumberToString(
++                                     base::Time::Now()
++                                         .InMillisecondsSinceUnixEpoch())}));
++  if (proto.SerializeToString(&data)) {
++    base::WriteFile(copy, data);
++  }
++  ReportFileProblem(FileProblem::kChangedElsewhere, copy);
++}
++
++// Falso se il file è più vecchio o ha preso un'altra strada: adottarlo
++// toglierebbe dal server dati che il client considera già salvati.
++bool LoopbackServer::FileContainsAllEntities() const {
++  std::string serialized;
++  sync_pb::LoopbackServerProto proto;
++  if (!base::ReadFileToString(persistent_file_, &serialized) ||
++      !proto.ParseFromString(serialized) ||
++      proto.store_birthday() != store_birthday_) {
++    return false;
++  }
++  std::map<std::string, int64_t> versions_in_file;
++  for (const sync_pb::LoopbackServerEntity& entity : proto.entities()) {
++    versions_in_file[entity.entity().id_string()] = entity.entity().version();
++  }
++  for (const auto& [id, entity] : entities_) {
++    const auto it = versions_in_file.find(id);
++    if (it == versions_in_file.end() || it->second < entity->GetVersion()) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool LoopbackServer::CheckFileBeforeUse() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  ReportConflictedCopies();
++  if (in_conflict_) {
++    return false;
++  }
++  if (waiting_for_file_) {
++    if (!base::PathExists(persistent_file_)) {
++      if (!missing_reported_) {
++        missing_reported_ = true;
++        ReportFileProblem(FileProblem::kMissing, persistent_file_);
++      }
++      return false;
++    }
++    if (!LoadStateFromFile()) {
++      return false;
++    }
++    waiting_for_file_ = false;
++  }
++  if (IsInUseElsewhere()) {
++    if (!in_use_reported_) {
++      in_use_reported_ = true;
++      ReportFileProblem(FileProblem::kInUse, persistent_file_);
++    }
++    return false;
++  }
++  in_use_reported_ = false;
++  RefreshLock();
++
++  const std::optional<uint64_t> on_disk = HashOfFileOnDisk();
++  if (!on_disk || on_disk == last_file_hash_) {
++    return true;
++  }
++  if (on_disk == previous_file_hash_ &&
++      base::TimeTicks::Now() - last_serialize_time_ < kWriteInFlightWindow) {
++    return true;
++  }
++  if (version_ != last_saved_version_ || !FileContainsAllEntities()) {
++    EnterConflict();
++    return false;
++  }
++  // Modificato altrove, con tutto ciò che è noto qui: si adotta il file.
++  entities_.clear();
++  keystore_keys_.clear();
++  return LoadStateFromFile();
++}
++
+ LoopbackServer::LoopbackServer(
+     const base::FilePath& persistent_file,
+     base::ImportantFileWriter::TaskRunnerOrBlockCurrentSequence
+@@ -273,6 +507,8 @@ LoopbackServer::LoopbackServer(
+     : persistent_file_(persistent_file),
+       writer_(persistent_file_,
+               std::move(writer_task_runner),
++              // Fork: pochi dati persi anche se il browser viene chiuso di colpo.
++              base::Seconds(1),
+               kHistogramSuffix) {
+   DCHECK(!persistent_file_.empty());
+   Init();
+@@ -280,6 +516,7 @@ LoopbackServer::LoopbackServer(
+ 
+ LoopbackServer::~LoopbackServer() {
+   FlushToDisk();
++  ReleaseLock();
+ }
+ 
+ void LoopbackServer::Init() {
+@@ -287,6 +524,14 @@ void LoopbackServer::Init() {
+     return;
+   }
+ 
++  // Fork: un file nuovo si crea solo se l'utente l'ha chiesto. Altrimenti si
++  // aspetta che il client cloud lo scarichi, senza crearne uno vuoto.
++  const base::FilePath marker = CreateMarkerPath(persistent_file_);
++  if (!base::PathExists(persistent_file_) && !base::PathExists(marker)) {
++    waiting_for_file_ = true;
++    return;
++  }
++
+   store_birthday_ = base::Time::Now().InMillisecondsSinceUnixEpoch();
+   keystore_keys_.push_back(GenerateNewKeystoreKey());
+   bookmarks_migrated_to_client_tag_hash_ = base::FeatureList::IsEnabled(
+@@ -294,6 +539,18 @@ void LoopbackServer::Init() {
+ 
+   const bool create_result = CreateDefaultPermanentItems();
+   DCHECK(create_result) << "Permanent items were not created successfully.";
++
++  // Fork: il file nuovo si scrive subito e il segnaposto sparisce solo dopo.
++  // Se il server venisse ricreato prima del primo contatto del client, senza
++  // file né segnaposto aspetterebbe per sempre un file che nessuno crea.
++  if (!base::PathExists(persistent_file_)) {
++    const std::optional<std::string> data = SerializeData();
++    if (!data || !base::ImportantFileWriter::WriteFileAtomically(
++                     persistent_file_, *data)) {
++      return;
++    }
++  }
++  base::DeleteFile(marker);
+ }
+ 
+ std::vector<uint8_t> LoopbackServer::GenerateNewKeystoreKey() const {
+@@ -377,6 +634,28 @@ net::HttpStatusCode LoopbackServer::HandleCommand(
+ 
+   response->Clear();
+ 
++  // Fork: nessuna lettura o scrittura del file se è in uso o in conflitto.
++  if (!CheckFileBeforeUse()) {
++    return net::HTTP_SERVICE_UNAVAILABLE;
++  }
++
++  // Fork: un client più avanti del file (file ripristinato o conflitto risolto
++  // riavviando) non riceverebbe più nulla. Un nuovo compleanno fa ripartire i
++  // client e fonde di nuovo i loro dati con quelli del file.
++  if (message.message_contents() == sync_pb::ClientToServerMessage::GET_UPDATES) {
++    for (const auto& marker : message.get_updates().from_progress_marker()) {
++      if (!marker.token().empty() &&
++          ProgressMarkerToken::FromString(marker.token()).entity_version() >
++              version_) {
++        LOG(WARNING) << "Sync a file: client più avanti del file, si riparte";
++        store_birthday_ = base::Time::Now().InMillisecondsSinceUnixEpoch();
++        last_saved_version_ = -1;
++        ScheduleSaveStateToFile();
++        break;
++      }
++    }
++  }
++
+   if (bag_of_chips_.has_value()) {
+     *response->mutable_new_bag_of_chips() = *bag_of_chips_;
+   }
+@@ -436,12 +715,22 @@ net::HttpStatusCode LoopbackServer::HandleCommand(
+                     << DataTypeSetToDebugString(throttled_datatypes_in_request);
+       response->set_error_code(sync_pb::SyncEnums::THROTTLED);
+       response->mutable_error()->set_error_type(sync_pb::SyncEnums::THROTTLED);
+-      for (DataType type : throttled_datatypes_in_request) {
+-        response->mutable_error()->add_error_data_type_ids(
+-            syncer::GetSpecificsFieldNumberFromDataType(type));
++      // Fork: i dati rifiutati per la passphrase mancante fermano tutto il
++      // client per 2 secondi, senza indicare i tipi. Un rifiuto per tipo il
++      // client lo conta come errore e allunga l'attesa a ogni tentativo
++      // (30 secondi e oltre): la passphrase arriverebbe nel file in ritardo.
++      // La cifratura viaggia sempre da sola e non viene mai rifiutata.
++      const bool passphrase_mancante =
++          !throttled_types_.HasAny(throttled_datatypes_in_request);
++      if (!passphrase_mancante) {
++        for (DataType type : throttled_datatypes_in_request) {
++          response->mutable_error()->add_error_data_type_ids(
++              syncer::GetSpecificsFieldNumberFromDataType(type));
++        }
+       }
+       // Avoid tests waiting too long after throttling is disabled.
+-      response->mutable_client_command()->set_throttle_delay_seconds(1);
++      response->mutable_client_command()->set_throttle_delay_seconds(
++          passphrase_mancante ? 2 : 1);
+     } else {
+       return net::HTTP_INTERNAL_SERVER_ERROR;
+     }
+@@ -449,7 +738,11 @@ net::HttpStatusCode LoopbackServer::HandleCommand(
+ 
+   response->set_store_birthday(GetStoreBirthday());
+ 
+-  ScheduleSaveStateToFile();
++  // Fork: si riscrive solo se qualcosa è cambiato, per non generare traffico
++  // inutile sul client cloud.
++  if (version_ != last_saved_version_) {
++    ScheduleSaveStateToFile();
++  }
+   return net::HTTP_OK;
+ }
+ 
+@@ -759,6 +1052,7 @@ bool LoopbackServer::HandleCommitRequest(
+   std::map<string, string> client_to_server_ids;
+   string guid = commit.cache_guid();
+   DataTypeSet committed_data_types;
++  const bool data_allowed = HasCustomPassphrase(commit);
+ 
+   // TODO(pvalenzuela): Add validation of CommitMessage.entries.
+   for (const sync_pb::SyncEntity& client_entity : commit.entries()) {
+@@ -772,7 +1066,8 @@ bool LoopbackServer::HandleCommitRequest(
+ 
+     const DataType entity_data_type =
+         GetDataTypeFromSpecifics(client_entity.specifics());
+-    if (throttled_types_.Has(entity_data_type)) {
++    if (throttled_types_.Has(entity_data_type) ||
++        (!data_allowed && entity_data_type != NIGORI)) {
+       entry_response->set_response_type(sync_pb::CommitResponse::OVER_QUOTA);
+       throttled_datatypes_in_request->Put(entity_data_type);
+       continue;
+@@ -814,6 +1109,8 @@ void LoopbackServer::ClearServerData() {
+   keystore_keys_.clear();
+   store_birthday_ = base::Time::Now().InMillisecondsSinceUnixEpoch();
+   base::DeleteFile(persistent_file_);
++  last_file_hash_.reset();
++  previous_file_hash_.reset();
+   Init();
+ }
+ 
+@@ -984,6 +1281,21 @@ bool LoopbackServer::DeSerializeState(
+ 
+ std::optional<std::string> LoopbackServer::SerializeData() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  // Fork: mai sovrascrivere un file cambiato altrove dall'ultimo controllo.
++  if (in_conflict_ || waiting_for_file_) {
++    return std::nullopt;
++  }
++  if (IsInUseElsewhere()) {
++    return std::nullopt;
++  }
++  const std::optional<uint64_t> on_disk = HashOfFileOnDisk();
++  if (on_disk && on_disk != last_file_hash_ &&
++      !(on_disk == previous_file_hash_ &&
++        base::TimeTicks::Now() - last_serialize_time_ <
++            kWriteInFlightWindow)) {
++    EnterConflict();
++    return std::nullopt;
++  }
+   sync_pb::LoopbackServerProto proto;
+   SerializeState(&proto);
+   std::string data;
+@@ -995,6 +1307,10 @@ std::optional<std::string> LoopbackServer::SerializeData() {
+       "Sync.Local.FileSizeKB",
+       base::saturated_cast<base::Histogram::Sample32>(
+           base::ClampDiv(base::ClampAdd(data.size(), 512), 1024)));
++  previous_file_hash_ = last_file_hash_;
++  last_file_hash_ = base::FastHash(base::as_byte_span(data));
++  last_saved_version_ = version_;
++  last_serialize_time_ = base::TimeTicks::Now();
+   return data;
+ }
+ 
+@@ -1043,6 +1359,9 @@ bool LoopbackServer::LoadStateFromFile() {
+       if (!DeSerializeState(proto)) {
+         return false;
+       }
++      // Fork: impronta del file letto, per accorgersi se cambia altrove.
++      last_file_hash_ = base::FastHash(base::as_byte_span(serialized));
++      last_saved_version_ = version_;
+       if (was_migrated) {
+         // Save a backup of the pre-migration state file before scheduling a
+         // rewrite with the migrated state.
+diff --git a/components/sync/engine/loopback_server/loopback_server.h b/components/sync/engine/loopback_server/loopback_server.h
+index 132b8da..5bae314 100644
+--- a/components/sync/engine/loopback_server/loopback_server.h
++++ b/components/sync/engine/loopback_server/loopback_server.h
+@@ -10,6 +10,7 @@
+ #include <map>
+ #include <memory>
+ #include <optional>
++#include <set>
+ #include <string>
+ #include <vector>
+ 
+@@ -18,6 +19,7 @@
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/sequence_checker.h"
++#include "base/time/time.h"
+ #include "base/values.h"
+ #include "components/sync/base/data_type.h"
+ #include "components/sync/engine/loopback_server/loopback_server_entity.h"
+@@ -40,6 +42,21 @@ namespace syncer {
+ // A loopback version of the Sync server used for local profile serialization.
+ class LoopbackServer : public base::ImportantFileWriter::DataSerializer {
+  public:
++  // Fork: problemi del file di Sync da segnalare all'utente.
++  enum class FileProblem {
++    kInUse,
++    kChangedElsewhere,
++    kConflictedCopy,
++    kMissing,
++  };
++  // Accanto al file, indica che l'utente ha scelto di crearne uno nuovo.
++  static base::FilePath CreateMarkerPath(const base::FilePath& file);
++  using FileProblemCallback =
++      base::RepeatingCallback<void(FileProblem, const base::FilePath&)>;
++  // Va impostato prima di creare il server. Può essere chiamato da qualsiasi
++  // sequenza.
++  static void SetFileProblemCallback(FileProblemCallback callback);
++
+   class ObserverForTests {
+    public:
+     virtual ~ObserverForTests() = default;
+@@ -289,6 +306,30 @@ class LoopbackServer : public base::ImportantFileWriter::DataSerializer {
+   // The file used to store the local sync data.
+   const base::FilePath persistent_file_;
+ 
++  // Fork: controllo dei conflitti del file.
++  // Restituisce false se il file non va né letto né scritto ora.
++  bool CheckFileBeforeUse();
++  bool IsInUseElsewhere() const;
++  bool FileContainsAllEntities() const;
++  bool HasCustomPassphrase(const sync_pb::CommitMessage& commit) const;
++  // Il file non c'è ancora e l'utente non ha chiesto di crearlo.
++  bool waiting_for_file_ = false;
++  bool missing_reported_ = false;
++  void RefreshLock();
++  void ReleaseLock();
++  void ReportConflictedCopies();
++  void EnterConflict();
++  std::optional<uint64_t> HashOfFileOnDisk() const;
++  std::optional<uint64_t> last_file_hash_;
++  std::optional<uint64_t> previous_file_hash_;
++  base::TimeTicks last_serialize_time_;
++  int64_t last_saved_version_ = -1;
++  bool in_conflict_ = false;
++  bool in_use_reported_ = false;
++  std::set<base::FilePath> reported_copies_;
++  std::string lock_token_;
++  base::Time last_lock_write_;
++
+   // Used to limit the rate of file rewrites due to updates.
+   base::ImportantFileWriter writer_;
+ 
+diff --git a/chrome/browser/sync/sync_service_factory.cc b/chrome/browser/sync/sync_service_factory.cc
+index 5443c5f..9e32530 100644
+--- a/chrome/browser/sync/sync_service_factory.cc
++++ b/chrome/browser/sync/sync_service_factory.cc
+@@ -87,6 +87,9 @@
+ #include "components/sync_preferences/pref_service_syncable.h"
+ #include "components/variations/service/google_groups_manager.h"
+ #include "content/public/browser/browser_context.h"
++#include "base/files/file_util.h"
++#include "chrome/browser/ui/simple_message_box.h"
++#include "components/sync/engine/loopback_server/loopback_server.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/network_service_instance.h"
+ #include "content/public/browser/storage_partition.h"
+@@ -403,6 +406,53 @@ std::unique_ptr<syncer::SyncClient> BuildSyncClient(Profile* profile) {
+       std::make_unique<ExtensionsActivityMonitor>(profile));
+ }
+ 
++// Fork: avvisa l'utente dei problemi del file di Sync.
++void ShowLocalSyncFileProblem(syncer::LoopbackServer::FileProblem problem,
++                              const base::FilePath& path) {
++  std::u16string message;
++  // La finestra di messaggio mostra poche righe senza scorrere: testi brevi e
++  // percorsi accorciati, altrimenti la riga del file resta nascosta.
++  base::FilePath breve = path;
++  base::FilePath home = base::GetHomeDir();
++  if (home.AppendRelativePath(path, &breve)) {
++    breve = base::FilePath(FILE_PATH_LITERAL("~")).Append(breve);
++  }
++  switch (problem) {
++    case syncer::LoopbackServer::FileProblem::kInUse:
++      message =
++          u"Il file di sincronizzazione è in uso su un altro browser. La "
++          u"sincronizzazione riprende da sola quando l'altro browser viene "
++          u"chiuso.\n\n" + breve.AsUTF16Unsafe();
++      break;
++    case syncer::LoopbackServer::FileProblem::kChangedElsewhere:
++      message =
++          u"Il file di sincronizzazione è cambiato su un altro computer. Non "
++          u"è stato sovrascritto: le modifiche di questo browser sono in una "
++          u"copia accanto al file. Riavvia il browser per riprendere dal "
++          u"file.\n\nCopia: " + path.BaseName().AsUTF16Unsafe();
++      break;
++    case syncer::LoopbackServer::FileProblem::kMissing:
++      message =
++          u"Il file di sincronizzazione non è nella cartella. Se il client "
++          u"cloud lo sta scaricando, la sincronizzazione parte appena "
++          u"arriva.\n\n" + breve.AsUTF16Unsafe();
++      break;
++    case syncer::LoopbackServer::FileProblem::kConflictedCopy:
++      message =
++          u"Il client cloud ha creato una copia in conflitto del file di "
++          u"sincronizzazione. Il browser non la usa: puoi eliminarla.\n\n"
++          u"Copia: " + path.BaseName().AsUTF16Unsafe();
++      break;
++  }
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](const std::u16string& text) {
++                       chrome::ShowWarningMessageBoxAsync(
++                           gfx::NativeWindow(), u"Sincronizzazione", text);
++                     },
++                     std::move(message)));
++}
++
+ std::unique_ptr<KeyedService> BuildSyncService(
+     std::optional<syncer::CreateHttpPostProviderFactory>
+         create_http_post_provider_factory_for_test,
+@@ -448,6 +498,8 @@ std::unique_ptr<KeyedService> BuildSyncService(
+   base::UmaHistogramBoolean("Sync.Local.Enabled2", local_sync_backend_enabled);
+ 
+   if (local_sync_backend_enabled) {
++    syncer::LoopbackServer::SetFileProblemCallback(
++        base::BindRepeating(&ShowLocalSyncFileProblem));
+     base::FilePath local_sync_backend_folder =
+         init_params.sync_client->GetLocalSyncBackendFolder();
+ 

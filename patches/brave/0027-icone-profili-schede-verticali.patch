@@ -1,0 +1,456 @@
+diff --git a/browser/ui/views/frame/vertical_tabs/BUILD.gn b/browser/ui/views/frame/vertical_tabs/BUILD.gn
+index 1508b1883..dd4fe2450 100644
+--- a/browser/ui/views/frame/vertical_tabs/BUILD.gn
++++ b/browser/ui/views/frame/vertical_tabs/BUILD.gn
+@@ -8,6 +8,8 @@ import("//build/config/ui.gni")
+ 
+ source_set("vertical_tabs") {
+   sources = [
++    "profile_switcher_bar.cc",
++    "profile_switcher_bar.h",
+     "vertical_tab_strip_container_view.cc",
+     "vertical_tab_strip_container_view.h",
+     "vertical_tab_strip_region_view.cc",
+diff --git a/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.cc b/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.cc
+new file mode 100644
+index 000000000..13494033e
+--- /dev/null
++++ b/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.cc
+@@ -0,0 +1,269 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
++ * You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++#include "brave/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.h"
++
++#include <algorithm>
++#include <memory>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "brave/browser/ui/color/brave_color_id.h"
++#include "brave/browser/ui/tabs/brave_tab_prefs.h"
++#include "brave/components/vector_icons/vector_icons.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_attributes_entry.h"
++#include "chrome/browser/profiles/profile_avatar_icon_util.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_window.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/profiles/profile_colors_util.h"
++#include "chrome/browser/ui/profiles/profile_picker.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/prefs/pref_service.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/base/base_window.h"
++#include "ui/base/models/image_model.h"
++#include "ui/color/color_provider.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/ink_drop.h"
++#include "ui/views/background.h"
++#include "ui/views/controls/button/image_button.h"
++#include "ui/views/controls/highlight_path_generator.h"
++
++namespace {
++
++constexpr int kButtonSize = 28;
++constexpr int kAvatarSize = 20;
++constexpr int kAddIconSize = 16;
++constexpr int kSpacing = 4;
++constexpr int kCornerRadius = 8;
++
++ProfileAttributesStorage& GetStorage() {
++  return g_browser_process->profile_manager()->GetProfileAttributesStorage();
++}
++
++std::unique_ptr<views::ImageButton> MakeButton(
++    views::Button::PressedCallback callback,
++    const ui::ImageModel& image,
++    const std::u16string& name) {
++  auto button = std::make_unique<views::ImageButton>(std::move(callback));
++  button->SetImageModel(views::Button::STATE_NORMAL, image);
++  button->SetImageHorizontalAlignment(views::ImageButton::ALIGN_CENTER);
++  button->SetImageVerticalAlignment(views::ImageButton::ALIGN_MIDDLE);
++  button->SetTooltipText(name);
++  button->GetViewAccessibility().SetName(name);
++  button->SetPreferredSize(gfx::Size(kButtonSize, kButtonSize));
++  views::InkDrop::Get(button.get())
++      ->SetMode(views::InkDropHost::InkDropMode::ON);
++  views::InkDrop::Get(button.get())
++      ->SetBaseColor(kColorBraveVerticalTabHoveredBackground);
++  views::InstallRoundRectHighlightPathGenerator(button.get(), gfx::Insets(),
++                                                kCornerRadius);
++  return button;
++}
++
++bool UsesVerticalTabs(BrowserWindowInterface* browser) {
++  return browser->GetProfile()->GetPrefs()->GetBoolean(
++      brave_tabs::kVerticalTabsEnabled);
++}
++
++// Carica il profilo `path` se serve, gli attiva le schede verticali e poi
++// esegue `next`: chi usa le schede verticali le ritrova in tutti i profili.
++void WithVerticalTabs(const base::FilePath& path, base::OnceClosure next) {
++  g_browser_process->profile_manager()->LoadProfileByPath(
++      path, /*incognito=*/false,
++      base::BindOnce(
++          [](base::OnceClosure next, Profile* profile) {
++            if (profile) {
++              profile->GetPrefs()->SetBoolean(brave_tabs::kVerticalTabsEnabled,
++                                              true);
++            }
++            std::move(next).Run();
++          },
++          std::move(next)));
++}
++
++// Porta la finestra del profilo `path` massimizzata al posto di quella di
++// `from`, che si riduce a icona.
++void SwitchInPlace(base::WeakPtr<BrowserWindowInterface> from,
++                   const base::FilePath& path) {
++  if (!from) {
++    return;
++  }
++  auto switch_to = base::BindOnce(
++      [](const base::FilePath& path,
++         base::OnceCallback<void(BrowserWindowInterface*)> place) {
++        profiles::SwitchToProfile(path, /*always_create=*/false,
++                                  std::move(place));
++      },
++      path,
++      base::BindOnce(
++          [](base::WeakPtr<BrowserWindowInterface> from,
++             BrowserWindowInterface* to) {
++            if (!to || to == from.get()) {
++              return;
++            }
++            // Massimizzata, non a schermo intero: a schermo intero
++            // spariscono barre e schede, compresa questa fila.
++            to->GetWindow()->Maximize();
++            to->GetWindow()->Activate();
++            if (from) {
++              from->GetWindow()->Minimize();
++            }
++          },
++          from));
++  if (UsesVerticalTabs(from.get())) {
++    WithVerticalTabs(path, std::move(switch_to));
++  } else {
++    std::move(switch_to).Run();
++  }
++}
++
++}  // namespace
++
++ProfileSwitcherBar::ProfileSwitcherBar(BrowserWindowInterface* browser)
++    : browser_(browser),
++      current_profile_path_(
++          browser->GetProfile()->GetOriginalProfile()->GetPath()) {
++  storage_observation_.Observe(&GetStorage());
++  manager_observation_.Observe(g_browser_process->profile_manager());
++}
++
++ProfileSwitcherBar::~ProfileSwitcherBar() = default;
++
++void ProfileSwitcherBar::Rebuild() {
++  const ui::ColorProvider* color_provider = GetColorProvider();
++  if (!color_provider) {
++    // Le icone segnaposto dipendono dal colore di sfondo: si rifà al primo
++    // OnThemeChanged().
++    return;
++  }
++
++  RemoveAllChildViews();
++  const SkColor background = color_provider->GetColor(kColorToolbar);
++
++  for (ProfileAttributesEntry* entry :
++       GetStorage().GetAllProfilesAttributesSortedForDisplay()) {
++    if (entry->IsOmitted()) {
++      continue;
++    }
++    // Solo le icone incluse nel binario: la versione ad alta risoluzione si
++    // scaricherebbe da un server di Google.
++    const gfx::Image icon = profiles::GetSizedAvatarIcon(
++        entry->GetAvatarIcon(
++            kAvatarSize, /*use_high_res_file=*/false,
++            GetPlaceholderAvatarIconParamsVisibleAgainstColor(background)),
++        kAvatarSize, kAvatarSize, profiles::SHAPE_CIRCLE);
++    const base::FilePath path = entry->GetPath();
++    const bool is_current = path == current_profile_path_;
++    auto* button = AddChildView(MakeButton(
++        is_current ? views::Button::PressedCallback()
++                   : base::BindRepeating(&SwitchInPlace,
++                                         browser_->GetWeakPtr(), path),
++        ui::ImageModel::FromImage(icon), entry->GetName()));
++    if (is_current) {
++      button->SetBackground(views::CreateRoundedRectBackground(
++          kColorBraveVerticalTabActiveBackground, kCornerRadius));
++    }
++  }
++
++  AddChildView(MakeButton(
++      base::BindRepeating([] {
++        ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
++            ProfilePicker::EntryPoint::kProfileMenuAddNewProfile));
++      }),
++      ui::ImageModel::FromVectorIcon(kLeoPlusAddIcon,
++                                     kColorBraveVerticalTabNTBIconColor,
++                                     kAddIconSize),
++      l10n_util::GetStringUTF16(IDS_PROFILES_ADD_PROFILE_LABEL)));
++
++  PreferredSizeChanged();
++  InvalidateLayout();
++}
++
++bool ProfileSwitcherBar::FitsInRow(int width) const {
++  const int n = static_cast<int>(children().size());
++  return n * kButtonSize + (n - 1) * kSpacing <= width;
++}
++
++int ProfileSwitcherBar::GetHeightForWidthOfBar(int width) const {
++  const int n = static_cast<int>(children().size());
++  if (n == 0) {
++    return 0;
++  }
++  if (FitsInRow(width)) {
++    return kButtonSize;
++  }
++  return n * kButtonSize + (n - 1) * kSpacing;
++}
++
++void ProfileSwitcherBar::Layout(PassKey) {
++  const auto& buttons = children();
++  if (buttons.empty()) {
++    return;
++  }
++  if (FitsInRow(width())) {
++    // Profili da sinistra, "+" in fondo a destra come in Phi.
++    int x = 0;
++    for (size_t i = 0; i + 1 < buttons.size(); ++i) {
++      buttons[i]->SetBounds(x, 0, kButtonSize, kButtonSize);
++      x += kButtonSize + kSpacing;
++    }
++    buttons.back()->SetBounds(width() - kButtonSize, 0, kButtonSize,
++                              kButtonSize);
++    return;
++  }
++  // Colonna centrata, "+" per ultimo.
++  const int x = std::max(0, (width() - kButtonSize) / 2);
++  int y = 0;
++  for (views::View* button : buttons) {
++    button->SetBounds(x, y, kButtonSize, kButtonSize);
++    y += kButtonSize + kSpacing;
++  }
++}
++
++void ProfileSwitcherBar::OnThemeChanged() {
++  views::View::OnThemeChanged();
++  Rebuild();
++}
++
++void ProfileSwitcherBar::OnProfileAdded(const base::FilePath&) {
++  Rebuild();
++}
++
++void ProfileSwitcherBar::OnProfileAdded(Profile* profile) {
++  if (!profile->IsOffTheRecord() && !profile->IsGuestSession() &&
++      UsesVerticalTabs(browser_)) {
++    profile->GetPrefs()->SetBoolean(brave_tabs::kVerticalTabsEnabled, true);
++  }
++}
++
++void ProfileSwitcherBar::OnProfileManagerDestroying() {
++  manager_observation_.Reset();
++}
++
++void ProfileSwitcherBar::OnProfileWasRemoved(const base::FilePath&,
++                                             const std::u16string&) {
++  Rebuild();
++}
++
++void ProfileSwitcherBar::OnProfileNameChanged(const base::FilePath&,
++                                              const std::u16string&) {
++  Rebuild();
++}
++
++void ProfileSwitcherBar::OnProfileAvatarChanged(const base::FilePath&) {
++  Rebuild();
++}
++
++void ProfileSwitcherBar::OnProfileIsOmittedChanged(const base::FilePath&) {
++  Rebuild();
++}
++
++BEGIN_METADATA(ProfileSwitcherBar)
++END_METADATA
+diff --git a/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.h b/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.h
+new file mode 100644
+index 000000000..82e2360b8
+--- /dev/null
++++ b/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.h
+@@ -0,0 +1,72 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
++ * You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// Fork Lithen: fila di icone dei profili in cima alle schede verticali,
++// con il profilo corrente evidenziato e un "+" per aggiungerne uno. Il clic
++// porta la finestra dell'altro profilo, massimizzata, al posto di questa,
++// che si riduce a icona: una finestra non può cambiare profilo (lo fa Phi,
++// che non usa l'interfaccia di Chromium).
++
++#ifndef BRAVE_BROWSER_UI_VIEWS_FRAME_VERTICAL_TABS_PROFILE_SWITCHER_BAR_H_
++#define BRAVE_BROWSER_UI_VIEWS_FRAME_VERTICAL_TABS_PROFILE_SWITCHER_BAR_H_
++
++#include "base/files/file_path.h"
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
++#include "chrome/browser/profiles/profile_attributes_storage.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_manager_observer.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/view.h"
++
++class BrowserWindowInterface;
++
++class ProfileSwitcherBar : public views::View,
++                           public ProfileAttributesStorage::Observer,
++                           public ProfileManagerObserver {
++  METADATA_HEADER(ProfileSwitcherBar, views::View)
++
++ public:
++  explicit ProfileSwitcherBar(BrowserWindowInterface* browser);
++  ProfileSwitcherBar(const ProfileSwitcherBar&) = delete;
++  ProfileSwitcherBar& operator=(const ProfileSwitcherBar&) = delete;
++  ~ProfileSwitcherBar() override;
++
++  // Altezza per una larghezza data: le icone stanno in riga se c'è spazio
++  // (barra espansa), altrimenti in colonna (barra compressa).
++  int GetHeightForWidthOfBar(int width) const;
++
++  // views::View:
++  void Layout(PassKey) override;
++  void OnThemeChanged() override;
++
++  // ProfileAttributesStorage::Observer:
++  void OnProfileAdded(const base::FilePath& profile_path) override;
++  void OnProfileWasRemoved(const base::FilePath& profile_path,
++                           const std::u16string& profile_name) override;
++  void OnProfileNameChanged(const base::FilePath& profile_path,
++                            const std::u16string& old_profile_name) override;
++  void OnProfileAvatarChanged(const base::FilePath& profile_path) override;
++  void OnProfileIsOmittedChanged(const base::FilePath& profile_path) override;
++
++  // ProfileManagerObserver: ogni profilo caricato (aperto dal menu, creato
++  // con il "+" o da questa fila) prende le schede verticali se le usa questa
++  // finestra.
++  void OnProfileAdded(Profile* profile) override;
++  void OnProfileManagerDestroying() override;
++
++ private:
++  void Rebuild();
++  bool FitsInRow(int width) const;
++
++  const raw_ptr<BrowserWindowInterface> browser_;
++  const base::FilePath current_profile_path_;
++  base::ScopedObservation<ProfileAttributesStorage,
++                          ProfileAttributesStorage::Observer>
++      storage_observation_{this};
++  base::ScopedObservation<ProfileManager, ProfileManagerObserver>
++      manager_observation_{this};
++};
++
++#endif  // BRAVE_BROWSER_UI_VIEWS_FRAME_VERTICAL_TABS_PROFILE_SWITCHER_BAR_H_
+diff --git a/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.cc b/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.cc
+index 0587335e0..deeaf50ac 100644
+--- a/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.cc
++++ b/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.cc
+@@ -28,6 +28,7 @@
+ #include "brave/browser/ui/views/frame/brave_browser_view.h"
+ #include "brave/browser/ui/views/frame/brave_non_client_hit_test_helper.h"
+ #include "brave/browser/ui/views/frame/tab_strip_placement_coordinator.h"
++#include "brave/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.h"
+ #include "brave/browser/ui/views/tabs/brave_new_tab_button.h"
+ #include "brave/browser/ui/views/tabs/brave_tab_container.h"
+ #include "brave/browser/ui/views/tabs/brave_tab_strip_layout_helper.h"
+@@ -308,6 +309,12 @@ BraveVerticalTabStripRegionView::BraveVerticalTabStripRegionView(
+   // The default state is kExpanded, so reset animation state to 1.0.
+   width_animation_.Reset(1.0);
+ 
++  // Niente icone dei profili nella sessione ospite.
++  if (!browser_->GetProfile()->IsGuestSession()) {
++    profile_bar_ = AddChildView(
++        std::make_unique<ProfileSwitcherBar>(browser_));
++  }
++
+   region_view_container_ = AddChildView(std::make_unique<views::View>());
+   region_view_container_->SetLayoutManager(
+       std::make_unique<views::FillLayout>());
+@@ -695,7 +702,20 @@ void BraveVerticalTabStripRegionView::Layout(PassKey) {
+     return;
+   }
+ 
+-  const auto contents_bounds = GetContentsBounds();
++  auto contents_bounds = GetContentsBounds();
++
++  // Icone dei profili in cima; le schede partono sotto.
++  if (profile_bar_ && profile_bar_->GetVisible()) {
++    gfx::Rect bar_bounds = contents_bounds;
++    bar_bounds.Inset(gfx::Insets::VH(tabs::kMarginForVerticalTabContainers,
++                                     tabs::kMarginForVerticalTabContainers));
++    bar_bounds.set_height(
++        profile_bar_->GetHeightForWidthOfBar(bar_bounds.width()));
++    profile_bar_->SetBoundsRect(bar_bounds);
++    contents_bounds.Inset(gfx::Insets::TLBR(
++        bar_bounds.height() + tabs::kMarginForVerticalTabContainers * 2, 0, 0,
++        0));
++  }
+ 
+   constexpr int kNewTabButtonHeight = tabs::kVerticalTabHeight;
+   const int contents_view_max_height =
+@@ -972,12 +992,19 @@ void BraveVerticalTabStripRegionView::UpdateNewTabButtonVisibility() {
+   original_ntb->SetVisible(!is_vertical_tabs);
+   new_tab_button_->SetVisible(is_vertical_tabs);
+   separator_->SetVisible(is_vertical_tabs);
++  if (profile_bar_) {
++    profile_bar_->SetVisible(is_vertical_tabs);
++  }
+ }
+ 
+ int BraveVerticalTabStripRegionView::GetTabStripViewportMaxHeight() const {
+   // Don't depend on |contents_view_|'s current height. It could be bigger than
+   // the actual viewport height.
+-  return GetContentsBounds().height() -
++  const int profile_bar_height =
++      profile_bar_ && profile_bar_->GetVisible()
++          ? profile_bar_->height() + tabs::kMarginForVerticalTabContainers * 2
++          : 0;
++  return GetContentsBounds().height() - profile_bar_height -
+          (separator_->height() + tabs::kMarginForVerticalTabContainers) -
+          new_tab_button_->height();
+ }
+diff --git a/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.h b/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.h
+index fcdb268f2..42fdec6e6 100644
+--- a/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.h
++++ b/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.h
+@@ -32,6 +32,7 @@ class MenuRunner;
+ }  // namespace views
+ 
+ class BraveNewTabButton;
++class ProfileSwitcherBar;
+ class BrowserView;
+ class BrowserWindowInterface;
+ class FullscreenController;
+@@ -228,6 +229,9 @@ class BraveVerticalTabStripRegionView : public views::View,
+   // https://github.com/brave/brave-browser/issues/51719
+   raw_ptr<views::View> region_view_container_ = nullptr;
+ 
++  // Fork Lithen: icone dei profili in cima alle schede.
++  raw_ptr<ProfileSwitcherBar> profile_bar_ = nullptr;
++
+   // Separator between tabs and new tab button.
+   raw_ptr<views::View> separator_ = nullptr;
+ 

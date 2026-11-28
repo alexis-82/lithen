@@ -1,0 +1,32 @@
+diff --git a/components/brave_search/common/buildflags/BUILD.gn b/components/brave_search/common/buildflags/BUILD.gn
+index 258dc6d55..878895185 100644
+--- a/components/brave_search/common/buildflags/BUILD.gn
++++ b/components/brave_search/common/buildflags/BUILD.gn
+@@ -9,9 +9,8 @@ declare_args() {
+   service_key_search = ""
+ }
+ 
+-if (is_official_build) {
+-  assert(service_key_search != "")
+-}
++# Fork: nessuna chiave di servizio di Brave, anche nella build Release
++# ufficiale (come nella Static). I servizi che la usano restano spenti.
+ 
+ buildflag_header("buildflags") {
+   header = "buildflags.h"
+diff --git a/components/speech_to_text/BUILD.gn b/components/speech_to_text/BUILD.gn
+index 5a877c70c..ee8821394 100644
+--- a/components/speech_to_text/BUILD.gn
++++ b/components/speech_to_text/BUILD.gn
+@@ -10,9 +10,8 @@ declare_args() {
+   service_key_stt = ""
+ }
+ 
+-if (is_official_build) {
+-  assert(service_key_stt != "")
+-}
++# Fork: nessuna chiave di servizio di Brave, anche nella build Release
++# ufficiale (come nella Static). I servizi che la usano restano spenti.
+ 
+ buildflag_header("buildflags") {
+   header = "buildflags.h"

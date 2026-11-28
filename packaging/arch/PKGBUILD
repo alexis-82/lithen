@@ -1,0 +1,35 @@
+# Pacchetto Arch di Lithen, ricavato dal .deb prodotto da scripts/package.sh.
+# Modello: scripts/package.sh sostituisce i segnaposto @@...@@ e lancia makepkg
+# nella cartella della release, accanto al .deb.
+# Maintainer: Gli autori di Lithen <support@lithen.it>
+
+pkgname=lithen-browser
+pkgver=@@VERSIONE@@
+# Revisione del fork sulla stessa versione di Brave (LITHEN_REVISION).
+pkgrel=@@REVISIONE@@
+pkgdesc="Web browser derived from Brave, without automatic connections to Brave or Google"
+arch=('x86_64')
+url="https://lithen.it"
+license=('MPL-2.0' 'BSD-3-Clause' 'GPL-3.0-or-later')
+depends=('alsa-lib' 'gtk3' 'libxss' 'nss' 'ttf-font')
+optdepends=('cups: stampa')
+options=('!strip' '!debug')
+source=("@@DEB@@")
+sha256sums=('@@SHA256@@')
+noextract=("@@DEB@@")
+
+package() {
+  bsdtar -xOf "@@DEB@@" data.tar.xz | bsdtar -xf - -C "$pkgdir"
+
+  # Su Debian il cron riaggiunge il repository; qui gli aggiornamenti li fa pacman.
+  rm -rf "$pkgdir/etc/cron.daily" "$pkgdir/opt/lithen-browser/cron"
+  rmdir --ignore-fail-on-non-empty "$pkgdir/etc"
+
+  # Quello che sul .deb fa il postinst: comando, sandbox e icone.
+  ln -s /opt/lithen-browser/lithen-browser "$pkgdir/usr/bin/lithen-browser"
+  chmod 4755 "$pkgdir/opt/lithen-browser/chrome-sandbox"
+  for size in 16 24 32 48 64 128 256; do
+    install -Dm644 "$pkgdir/opt/lithen-browser/product_logo_$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/lithen-browser.png"
+  done
+}

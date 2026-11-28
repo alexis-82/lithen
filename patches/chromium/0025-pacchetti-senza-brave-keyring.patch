@@ -1,0 +1,28 @@
+diff --git a/chrome/installer/linux/debian/build.py b/chrome/installer/linux/debian/build.py
+--- a/chrome/installer/linux/debian/build.py
++++ b/chrome/installer/linux/debian/build.py
+@@ -176,8 +176,8 @@
+         logging.info(f"Packaging {args.arch}...")
+         config.deb_pre_depends = config.common_predeps
+         config.deb_depends = config.common_deps
+-        # Ensure that our signing key is up-to-date (brave/brave-browser#4205).
+-        config.deb_depends = f"brave-keyring, {config.common_deps}"
++        # Lithen: niente brave-keyring (chiave del repository di Brave, che il
++        # fork non usa e che senza quel repository non si installa).
+         config.deb_provides = "www-browser"
+ 
+         installer.gen_changelog(config, deb_changelog)
+diff --git a/chrome/installer/linux/rpm/build.py b/chrome/installer/linux/rpm/build.py
+--- a/chrome/installer/linux/rpm/build.py
++++ b/chrome/installer/linux/rpm/build.py
+@@ -125,8 +125,8 @@
+         with rpm_common_deps_file.open("r") as f:
+             depends = f.read().replace("\n", ",")
+         config.rpm_depends = depends
+-        # Ensure that our signing key is up-to-date (brave/brave-browser#4205).
+-        config.rpm_depends = f"brave-keyring >= 1.11-1, {depends}"
++        # Lithen: niente brave-keyring (chiave del repository di Brave, che il
++        # fork non usa e che senza quel repository non si installa).
+ 
+         if config.info_vars["PACKAGE"] != config.usr_bin_symlink_name:
+             symlink = config.usr_bin_symlink_name

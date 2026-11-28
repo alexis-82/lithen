@@ -1,0 +1,14 @@
+diff --git a/browser/ui/tabs/brave_tab_prefs.cc b/browser/ui/tabs/brave_tab_prefs.cc
+index 7b953d520..90c6b4a10 100644
+--- a/browser/ui/tabs/brave_tab_prefs.cc
++++ b/browser/ui/tabs/brave_tab_prefs.cc
+@@ -53,7 +53,8 @@ void RegisterBraveProfilePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterIntegerPref(kTabMinWidthMode,
+                                 static_cast<int>(TabMinWidthMode::kMinimum));
+   registry->RegisterBooleanPref(kScrollableHorizontalTabStrip, false);
+-  registry->RegisterBooleanPref(kAlwaysUseMiniAccentIcon, false);
++  // Fork: icona mini dei contenitori di default (richiesta dell'utente del 2026-11-17).
++  registry->RegisterBooleanPref(kAlwaysUseMiniAccentIcon, true);
+ }
+ 
+ void MigrateBraveProfilePrefs(PrefService* prefs) {

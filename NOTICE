@@ -1,0 +1,61 @@
+NOTICE
+
+Questo browser (il nome è in branding/branding.env) è un fork non ufficiale di
+Brave per Linux x86-64, distribuito senza scopo di lucro a una cerchia ristretta.
+Non è affiliato né approvato da Brave Software, Inc. o da Google LLC.
+"Brave" e il logo di Brave sono marchi di Brave Software, Inc. e non sono usati
+come marchio di questo browser; il nome compare solo per indicarne l'origine.
+
+DERIVAZIONE E LICENZE
+
+- Brave (brave-core), https://github.com/brave/brave-core
+  Copyright The Brave Authors. Mozilla Public License 2.0 (MPL-2.0).
+  Versione di partenza: config/version.env.
+
+- Chromium, https://www.chromium.org
+  Copyright The Chromium Authors. Licenza BSD a 3 clausole e licenze dei
+  componenti di terze parti, elencate nel browser alla pagina chrome://credits.
+
+- Modifiche del fork: le patch in patches/ e gli script in scripts/.
+  Le patch a file di brave-core sono sotto MPL-2.0; le patch a file di Chromium
+  seguono la licenza del file modificato. Il marchio (branding/) viene applicato
+  ai sorgenti da scripts/apply-branding.py.
+
+COMPONENTI INCLUSI NEI PACCHETTI
+
+- Libreria degli script di Shields (resources.json, cartella fork_adblock):
+  contiene script di uBlock Origin, https://github.com/gorhill/uBlock,
+  Copyright Raymond Hill, GNU General Public License 3.0 (GPL-3.0), e risorse di
+  Brave (brave/adblock-resources, MPL-2.0). Versioni e commit esatti in
+  config/adblock-resources.env; la libreria si ricostruisce con
+  scripts/fetch-adblock-resources.sh. Il sorgente corrispondente degli script
+  GPL-3.0 è quello di uBlock Origin al commit indicato.
+
+- Lista di filtri "Turtlecute Host List" (fork_adblock/liste/d3host.adblock),
+  https://adblock.turtlecute.org, di Turtlecute, Creative Commons
+  Attribuzione - Non commerciale - Condividi allo stesso modo (CC BY-NC-SA).
+  Copia invariata in config/adblock-liste/.
+
+- Dati di privacy di Brave (debounce, filtro dei parametri, eccezioni):
+  brave/adblock-lists al commit di config/brave-data.env, MPL-2.0.
+
+- Dizionari del correttore (cartella dictionaries): dai sorgenti di Chromium
+  (third_party/hunspell_dictionaries). Italiano, spagnolo e tedesco sono sotto
+  GNU GPL, gli altri sotto le licenze indicate nei rispettivi README. Licenze in
+  dictionaries/licenze, sorgenti hunspell (.aff, .dic, .dic_delta) in
+  dictionaries/sorgenti.
+
+- Componenti di sicurezza di Chromium (CRLSet, PKI Metadata e altri):
+  scaricati da update.googleapis.com sul PC del manutentore con
+  scripts/fetch-components.py e inclusi così come sono.
+
+NON INCLUSI
+
+Le liste di filtri di Shields (EasyList, EasyPrivacy, uBlock Origin, Fanboy,
+malware-filter e altre) non sono incluse nei pacchetti: il browser le scarica
+dalle fonti pubbliche, ciascuna con la propria licenza.
+
+SORGENTI
+
+Sorgenti, patch e versione di questa build: l'indirizzo è URL_SORGENTI in
+branding/branding.env ed è riportato nella pagina "Informazioni" del browser.

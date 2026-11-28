@@ -1,0 +1,14 @@
+diff --git a/components/safebrowsing/BUILD.gn b/components/safebrowsing/BUILD.gn
+index 3a6640ed3..e64d277a4 100644
+--- a/components/safebrowsing/BUILD.gn
++++ b/components/safebrowsing/BUILD.gn
+@@ -7,7 +7,8 @@ import("//build/buildflag_header.gni")
+ import("//build/config/features.gni")
+ 
+ declare_args() {
+-  safebrowsing_api_endpoint = "safebrowsing.brave.com"
++  # Vuoto: nessun reindirizzamento verso i proxy di Brave, connessione diretta a Google.
++  safebrowsing_api_endpoint = ""
+ }
+ 
+ buildflag_header("buildflags") {

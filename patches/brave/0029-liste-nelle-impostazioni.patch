@@ -1,0 +1,174 @@
+diff --git a/browser/resources/settings/default_brave_shields_page/brave_adblock_browser_proxy.ts b/browser/resources/settings/default_brave_shields_page/brave_adblock_browser_proxy.ts
+index 1f2c7f6ad..f2eb8b186 100644
+--- a/browser/resources/settings/default_brave_shields_page/brave_adblock_browser_proxy.ts
++++ b/browser/resources/settings/default_brave_shields_page/brave_adblock_browser_proxy.ts
+@@ -34,6 +34,12 @@ export interface SubscriptionInfo {
+   homepage?: string
+ }
+ 
++// Fork: lista inclusa nella release.
++export interface BundledListInfo {
++  title: string
++  homepage?: string
++}
++
+ export enum ErrorCode {
+   kOK = 0,
+   kInvalidName,
+@@ -48,6 +54,7 @@ export interface BraveAdblockBrowserProxy {
+   getCustomFilters: () => Promise<string>
+   updateCustomFilters: (value: string) => void
+   getListSubscriptions: () => Promise<SubscriptionInfo[]>
++  getBundledLists: () => Promise<BundledListInfo[]>
+   setSubscriptionEnabled: (url: string, enabled: boolean) => void
+   addSubscription: (url: string) => void
+   updateSubscription: (url: string) => void
+@@ -90,6 +97,10 @@ export class BraveAdblockBrowserProxyImpl implements BraveAdblockBrowserProxy {
+     return sendWithPromise<SubscriptionInfo[]>('brave_adblock.getListSubscriptions')
+   }
+ 
++  getBundledLists () {
++    return sendWithPromise<BundledListInfo[]>('brave_adblock.getBundledLists')
++  }
++
+   setSubscriptionEnabled (url: string, enabled: boolean) {
+     chrome.send('brave_adblock.setSubscriptionEnabled', [url, enabled])
+   }
+diff --git a/browser/resources/settings/default_brave_shields_page/brave_adblock_subpage.html b/browser/resources/settings/default_brave_shields_page/brave_adblock_subpage.html
+index 4088d74f3..94a1b41f1 100644
+--- a/browser/resources/settings/default_brave_shields_page/brave_adblock_subpage.html
++++ b/browser/resources/settings/default_brave_shields_page/brave_adblock_subpage.html
+@@ -178,6 +178,9 @@
+ 
+ <settings-subpage page-title="$i18n{adblockContentFiltersLabel}">
+ <div id="adblock-section">
++  <!-- Fork: il catalogo di Brave non viene scaricato; senza voci il riquadro
++       resterebbe vuoto, con pulsanti senza effetto. -->
++  <template is="dom-if" if="[[filterList_.length]]">
+   <div class="settings-box">
+     <div class="flex">
+         <div class="label shields-primary-title">$i18n{adblockTrackingFiltersLabel}</div>
+@@ -242,6 +245,32 @@
+         </div>
+     </div>
+   </div>
++  </template>
++  <!-- Fork: liste incluse nella release, in sola lettura. -->
++  <template is="dom-if" if="[[bundledList_.length]]">
++  <div class="settings-box">
++    <div class="flex">
++      <div class="label shields-primary-title">Liste incluse nel browser</div>
++      <div class="label secondary shields-secondary-title">
++        Sempre attive, caricate dal disco senza scaricare nulla. Si aggiornano
++        con le nuove versioni del browser.
++      </div>
++      <div class="subscribe-url-list">
++        <div class="subscribe-url-item header">
++          <span class="subscribe-url-list-th-name">
++            $i18n{adblockFilterListsTableTitleHeader}
++          </span>
++        </div>
++        <template is="dom-repeat" items="[[bundledList_]]">
++          <div class="subscribe-url-item selected-true">
++            <span class="subscribe-url-item-name selected-true" style="grid-column: 2 / 4"
++                  title="[[item.homepage]]">[[item.title]]</span>
++          </div>
++        </template>
++      </div>
++    </div>
++  </div>
++  </template>
+   <div class="settings-box">
+     <div class="flex">
+       <div class="label shields-primary-title">
+diff --git a/browser/resources/settings/default_brave_shields_page/brave_adblock_subpage.ts b/browser/resources/settings/default_brave_shields_page/brave_adblock_subpage.ts
+index b8f7ca021..22b5c8a41 100644
+--- a/browser/resources/settings/default_brave_shields_page/brave_adblock_subpage.ts
++++ b/browser/resources/settings/default_brave_shields_page/brave_adblock_subpage.ts
+@@ -21,6 +21,7 @@ import {BaseMixin} from '../base_mixin.js'
+ import {
+   BraveAdblockBrowserProxy,
+   BraveAdblockBrowserProxyImpl,
++  BundledListInfo,
+   FilterList,
+   Scriptlet,
+   SubscriptionInfo
+@@ -48,6 +49,7 @@ class AdBlockSubpage extends AdBlockSubpageBase {
+     return {
+       filterList_: Array,
+       subscriptionList_: Array,
++      bundledList_: Array,
+       customFilters_: String,
+       subscribeUrl_: String,
+       listsUpdatingState_: String,
+@@ -70,6 +72,7 @@ class AdBlockSubpage extends AdBlockSubpageBase {
+ 
+   private declare filterList_: FilterList[]
+   private declare subscriptionList_: SubscriptionInfo[]
++  private declare bundledList_: BundledListInfo[]
+   private declare customFilters_: string
+   private declare subscribeUrl_: string
+   private declare listsUpdatingState_: string
+@@ -101,6 +104,10 @@ class AdBlockSubpage extends AdBlockSubpageBase {
+       this.subscriptionList_ = value
+     })
+ 
++    this.browserProxy_.getBundledLists().then(value => {
++      this.bundledList_ = value
++    })
++
+     this.browserProxy_.getCustomFilters().then(value => {
+       this.customFilters_ = value
+     })
+diff --git a/browser/ui/webui/settings/brave_adblock_handler.cc b/browser/ui/webui/settings/brave_adblock_handler.cc
+index 06b0eec20..af0fc2d3d 100644
+--- a/browser/ui/webui/settings/brave_adblock_handler.cc
++++ b/browser/ui/webui/settings/brave_adblock_handler.cc
+@@ -54,6 +54,11 @@ void BraveAdBlockHandler::RegisterMessages() {
+       base::BindRepeating(&BraveAdBlockHandler::GetListSubscriptions,
+                           base::Unretained(this)));
+ 
++  web_ui()->RegisterMessageCallback(
++      "brave_adblock.getBundledLists",
++      base::BindRepeating(&BraveAdBlockHandler::GetBundledLists,
++                          base::Unretained(this)));
++
+   web_ui()->RegisterMessageCallback(
+       "brave_adblock.getCustomFilters",
+       base::BindRepeating(&BraveAdBlockHandler::GetCustomFilters,
+@@ -189,6 +194,23 @@ void BraveAdBlockHandler::GetListSubscriptions(const base::ListValue& args) {
+   ResolveJavascriptCallback(args[0], GetSubscriptions());
+ }
+ 
++// Fork: liste incluse nella release, mostrate in sola lettura.
++void BraveAdBlockHandler::GetBundledLists(const base::ListValue& args) {
++  AllowJavascript();
++  base::ListValue list_value;
++  for (const auto& info : g_brave_browser_process->ad_block_service()
++                              ->subscription_service_manager()
++                              ->GetBundledLists()) {
++    base::DictValue dict;
++    dict.Set("title", info.title);
++    if (info.homepage) {
++      dict.Set("homepage", *info.homepage);
++    }
++    list_value.Append(std::move(dict));
++  }
++  ResolveJavascriptCallback(args[0], list_value);
++}
++
+ void BraveAdBlockHandler::GetCustomFilters(const base::ListValue& args) {
+   AllowJavascript();
+   const std::string custom_filters = g_brave_browser_process->ad_block_service()
+diff --git a/browser/ui/webui/settings/brave_adblock_handler.h b/browser/ui/webui/settings/brave_adblock_handler.h
+index c17b286ac..8c47365ee 100644
+--- a/browser/ui/webui/settings/brave_adblock_handler.h
++++ b/browser/ui/webui/settings/brave_adblock_handler.h
+@@ -45,6 +45,7 @@ class BraveAdBlockHandler
+   void EnableFilterList(const base::ListValue& args);
+   void UpdateFilterLists(const base::ListValue& args);
+   void GetListSubscriptions(const base::ListValue& args);
++  void GetBundledLists(const base::ListValue& args);
+   void GetCustomFilters(const base::ListValue& args);
+   void AddSubscription(const base::ListValue& args);
+   void SetSubscriptionEnabled(const base::ListValue& args);

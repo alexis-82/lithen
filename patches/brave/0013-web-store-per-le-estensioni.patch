@@ -1,0 +1,30 @@
+diff --git a/common/extensions/brave_extensions_client.cc b/common/extensions/brave_extensions_client.cc
+index ec51f3913..e62bb453c 100644
+--- a/common/extensions/brave_extensions_client.cc
++++ b/common/extensions/brave_extensions_client.cc
+@@ -20,7 +20,7 @@ namespace extensions {
+ 
+ namespace {
+ 
+-std::string ParseUpdateUrlHost(std::string options) {
++[[maybe_unused]] std::string ParseUpdateUrlHost(std::string options) {
+   std::vector<std::string> flags = base::SplitString(
+       options, ",", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+ 
+@@ -49,12 +49,10 @@ BraveExtensionsClient::BraveExtensionsClient() = default;
+ 
+ void BraveExtensionsClient::InitializeWebStoreUrls(
+     base::CommandLine* command_line) {
+-  if (command_line->HasSwitch(switches::kComponentUpdater)) {
+-    webstore_update_url_ = GURL(ParseUpdateUrlHost(
+-        command_line->GetSwitchValueASCII(switches::kComponentUpdater)));
+-  } else {
+-    webstore_update_url_ = extension_urls::GetDefaultWebstoreUpdateUrl();
+-  }
++  // Fork: l'endpoint dei componenti non serve per scaricare le estensioni.
++  // Si usa quello standard del Web Store, contattato solo quando l'utente
++  // installa un'estensione.
++  webstore_update_url_ = extension_urls::GetDefaultWebstoreUpdateUrl();
+   ChromeExtensionsClient::InitializeWebStoreUrls(command_line);
+ }
+ 

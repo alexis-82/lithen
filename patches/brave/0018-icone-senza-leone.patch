@@ -1,0 +1,52 @@
+diff --git a/browser/ui/toolbar/app_menu_icons.cc b/browser/ui/toolbar/app_menu_icons.cc
+index 24dc0fb6b..f59aad4bb 100644
+--- a/browser/ui/toolbar/app_menu_icons.cc
++++ b/browser/ui/toolbar/app_menu_icons.cc
+@@ -75,7 +75,8 @@ constexpr auto kCommandIcons =
+         {IDC_RECENT_TABS_NO_DEVICE_TABS, &kLeoSmartphoneLaptopIcon},
+ 
+         // The `Help` submenu
+-        {IDC_ABOUT, &kLeoBraveIconMonochromeIcon},
++        // Fork: era il leone di Brave in monocromo.
++        {IDC_ABOUT, &kLeoInfoOutlineIcon},
+         {IDC_HELP_PAGE_VIA_MENU, &kLeoHelpOutlineIcon},
+         {IDC_SHOW_BRAVE_WEBCOMPAT_REPORTER, &kLeoWarningTriangleOutlineIcon},
+ 
+diff --git a/browser/ui/toolbar/brave_location_bar_model_delegate.cc b/browser/ui/toolbar/brave_location_bar_model_delegate.cc
+index 236471960..39b817cf9 100644
+--- a/browser/ui/toolbar/brave_location_bar_model_delegate.cc
++++ b/browser/ui/toolbar/brave_location_bar_model_delegate.cc
+@@ -85,15 +85,8 @@ bool BraveLocationBarModelDelegate::GetURL(GURL* url) const {
+ 
+ const gfx::VectorIcon* BraveLocationBarModelDelegate::GetVectorIconOverride()
+     const {
+-#if BUILDFLAG(IS_BRAVE_ORIGIN_BRANDED)
+-  // For Brave Origin branded builds, use the branded product icon for
+-  // chrome:// URLs instead of the omnibox product icon which uses the
+-  // regular Brave branding.
+-  GURL url;
+-  if (GetURL(&url) && url.SchemeIs(content::kChromeUIScheme)) {
+-    return &kLeoBraveIconOnlyFaceIcon;
+-  }
+-#endif
++  // Fork: per le pagine chrome:// resta l'icona del prodotto di Chromium,
++  // che è il logo del fork (branding/product.icon), non il leone di Brave.
+ 
+   // Defer to the Chromium implementation first.
+   const gfx::VectorIcon* parent_icon =
+diff --git a/browser/ui/views/brave_actions/brave_shields_action_controller.cc b/browser/ui/views/brave_actions/brave_shields_action_controller.cc
+index c9302b539..211bdd5ed 100644
+--- a/browser/ui/views/brave_actions/brave_shields_action_controller.cc
++++ b/browser/ui/views/brave_actions/brave_shields_action_controller.cc
+@@ -135,9 +135,9 @@ gfx::ImageSkia BraveShieldsActionController::GetIconImage(
+   // Brave Origin face icon, tinted to match the other location bar icons.
+   const ui::ColorProvider* color_provider =
+       GetColorProviderForWebContents(tab_strip_model_->GetActiveWebContents());
++  // Fork: scudo neutro al posto del muso del leone di Brave.
+   return gfx::CreateVectorIcon(
+-      is_enabled ? kLeoBraveIconOnlyFaceIcon
+-                 : kLeoBraveIconOnlyFaceDisabledIcon,
++      is_enabled ? kLeoShieldDoneIcon : kLeoShieldDisableFilledIcon,
+       icon_size, color_provider->GetColor(kColorOmniboxResultsIcon));
+ #else
+   ui::ResourceBundle& rb = ui::ResourceBundle::GetSharedInstance();

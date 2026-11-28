@@ -1,0 +1,89 @@
+diff --git a/browser/search_engines/search_engine_provider_util.cc b/browser/search_engines/search_engine_provider_util.cc
+index b392f7ff3..e1838680a 100644
+--- a/browser/search_engines/search_engine_provider_util.cc
++++ b/browser/search_engines/search_engine_provider_util.cc
+@@ -42,9 +42,18 @@ void SetBraveAsDefaultPrivateSearchProvider(Profile& profile) {
+   auto& prefs = *profile.GetPrefs();
+   auto* prepopulate_data_resolver =
+       TemplateURLPrepopulateData::ResolverFactory::GetForProfile(&profile);
+-  const auto template_url_data =
+-      prepopulate_data_resolver->GetPrepopulatedEngine(
+-          TemplateURLPrepopulateData::PREPOPULATED_ENGINE_ID_BRAVE);
++  // Fork: DuckDuckGo anche nelle finestre private, nella variante del paese.
++  std::unique_ptr<TemplateURLData> template_url_data;
++  for (auto id : {TemplateURLPrepopulateData::PREPOPULATED_ENGINE_ID_DUCKDUCKGO,
++                  TemplateURLPrepopulateData::PREPOPULATED_ENGINE_ID_DUCKDUCKGO_DE,
++                  TemplateURLPrepopulateData::
++                      PREPOPULATED_ENGINE_ID_DUCKDUCKGO_AU_NZ_IE,
++                  TemplateURLPrepopulateData::PREPOPULATED_ENGINE_ID_BRAVE}) {
++    template_url_data = prepopulate_data_resolver->GetPrepopulatedEngine(id);
++    if (template_url_data) {
++      break;
++    }
++  }
+   DCHECK(template_url_data);
+   prefs.SetString(prefs::kSyncedDefaultPrivateSearchProviderGUID,
+                   template_url_data->sync_guid);
+diff --git a/browser/ui/webui/brave_new_tab_page_refresh/new_tab_page_initializer.cc b/browser/ui/webui/brave_new_tab_page_refresh/new_tab_page_initializer.cc
+index 7de3bbdbb..8361d39af 100644
+--- a/browser/ui/webui/brave_new_tab_page_refresh/new_tab_page_initializer.cc
++++ b/browser/ui/webui/brave_new_tab_page_refresh/new_tab_page_initializer.cc
+@@ -81,7 +81,6 @@ namespace {
+ 
+ using regional_capabilities::RegionalCapabilitiesServiceFactory;
+ 
+-constexpr char kBraveSearchHost[] = "search.brave.com";
+ constexpr char kYahooSearchHost[] = "search.yahoo.co.jp";
+ 
+ }  // namespace
+@@ -97,7 +96,8 @@ std::string_view GetSearchDefaultHost(
+     return kYahooSearchHost;
+   }
+ 
+-  return kBraveSearchHost;
++  // Fork: DuckDuckGo come il motore predefinito.
++  return "duckduckgo.com";
+ }
+ 
+ NewTabPageInitializer::NewTabPageInitializer(content::WebUI& web_ui)
+diff --git a/chromium_src/components/regional_capabilities/regional_capabilities_utils.cc b/chromium_src/components/regional_capabilities/regional_capabilities_utils.cc
+index a17c55873..24e119862 100644
+--- a/chromium_src/components/regional_capabilities/regional_capabilities_utils.cc
++++ b/chromium_src/components/regional_capabilities/regional_capabilities_utils.cc
+@@ -743,6 +743,21 @@ GetPrepopulatedEngines(CountryId country_id,
+ TemplateURLPrepopulateData::BravePrepopulatedEngineID GetDefaultEngine(
+     CountryId country_id,
+     PrefService& prefs) {
++  // Fork: DuckDuckGo predefinito, nella variante del paese se c'è.
++  for (const auto& engine :
++       GetBravePrepopulatedEnginesForCountryID(country_id)) {
++    switch (engine->id) {
++      case TemplateURLPrepopulateData::PREPOPULATED_ENGINE_ID_DUCKDUCKGO:
++      case TemplateURLPrepopulateData::PREPOPULATED_ENGINE_ID_DUCKDUCKGO_DE:
++      case TemplateURLPrepopulateData::
++          PREPOPULATED_ENGINE_ID_DUCKDUCKGO_AU_NZ_IE:
++        return static_cast<
++            TemplateURLPrepopulateData::BravePrepopulatedEngineID>(engine->id);
++      default:
++        break;
++    }
++  }
++
+   int version = TemplateURLPrepopulateData::kBraveCurrentDataVersion;
+   if (prefs.HasPrefPath(::prefs::kBraveDefaultSearchVersion)) {
+     version = prefs.GetInteger(::prefs::kBraveDefaultSearchVersion);
+diff --git a/components/brave_search_conversion/utils.cc b/components/brave_search_conversion/utils.cc
+index c2683da3d..299546f96 100644
+--- a/components/brave_search_conversion/utils.cc
++++ b/components/brave_search_conversion/utils.cc
+@@ -191,8 +191,9 @@ void RegisterPrefs(PrefRegistrySimple* registry) {
+   registry->RegisterBooleanPref(prefs::kShowNTPSearchBox, true);
+   registry->RegisterBooleanPref(prefs::kShowNTPChatInput, true);
+   registry->RegisterBooleanPref(prefs::kMigratedNTPChatInputFromSearch, false);
++  // Fork: la casella della nuova scheda usa DuckDuckGo come il motore predefinito.
+   registry->RegisterStringPref(prefs::kLastUsedNTPSearchEngine,
+-                               "search.brave.com");
++                               "duckduckgo.com");
+   registry->RegisterBooleanPref(prefs::kPromptEnableSuggestions, true);
+   registry->RegisterTimePref(prefs::kMaybeLaterClickedTime, base::Time());
+   registry->RegisterIntegerPref(prefs::kDDGBannerTypeIndex, 0);

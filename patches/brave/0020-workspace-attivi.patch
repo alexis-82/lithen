@@ -1,0 +1,13 @@
+diff --git a/browser/workspaces/features.cc b/browser/workspaces/features.cc
+index f4d3d1cbd..f9e6349ae 100644
+--- a/browser/workspaces/features.cc
++++ b/browser/workspaces/features.cc
+@@ -10,6 +10,7 @@ namespace features {
+ // Allows saving open tabs and windows as a named workspace for later restore.
+ // NOTE: Being implemented in phases.
+ // See https://github.com/brave/brave-browser/issues/54738
+-BASE_FEATURE(kWorkspaces, base::FEATURE_DISABLED_BY_DEFAULT);
++// Fork: workspace attivi di default (richiesta dell'utente del 2026-11-11).
++BASE_FEATURE(kWorkspaces, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ }  // namespace features

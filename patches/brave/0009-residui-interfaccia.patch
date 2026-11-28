@@ -1,0 +1,73 @@
+diff --git a/browser/resources/settings/br/privacy_page_index.ts b/browser/resources/settings/br/privacy_page_index.ts
+index 646c9215a..72e3eddbf 100644
+--- a/browser/resources/settings/br/privacy_page_index.ts
++++ b/browser/resources/settings/br/privacy_page_index.ts
+@@ -29,8 +29,6 @@ RegisterPolymerPrototypeModification({
+         // Hide the privacy guide promo view.
+         .filter((v: string) => v !== 'privacyGuidePromo');
+ 
+-      // Add dataCollection view.
+-      views.splice(1, 0, 'dataCollection');
+ 
+       // <if expr="enable_tor">
+       // Add tor view if it should be shown.
+@@ -72,12 +70,6 @@ RegisterPolymerTemplateModifications({
+     </template>`)
+     // </if>
+ 
+-    viewManager.appendChild(html`<settings-brave-data-collection-subpage
+-      id="dataCollection"
+-      slot="view"
+-      in-search-mode="[[inSearchMode_]]">
+-    </settings-brave-data-collection-subpage>`)
+-
+     if (loadTimeData.getBoolean('isGoogleSignInFeatureEnabled')) {
+       viewManager.appendChild(html`
+         <template is="dom-if" if="[[renderView_(
+diff --git a/browser/ui/webui/brave_web_ui_controller_factory.cc b/browser/ui/webui/brave_web_ui_controller_factory.cc
+index e3a1e3b09..03d3224ff 100644
+--- a/browser/ui/webui/brave_web_ui_controller_factory.cc
++++ b/browser/ui/webui/brave_web_ui_controller_factory.cc
+@@ -195,8 +195,8 @@ WebUIFactoryFunction GetWebUIFactoryFunction(WebUI* web_ui,
+ #if BUILDFLAG(ENABLE_BRAVE_REWARDS)
+       url.host() == kRewardsPageHost || url.host() == kRewardsInternalsHost ||
+ #endif
+-      (url.host() == kSkusInternalsHost &&
+-       base::FeatureList::IsEnabled(skus::features::kSkusFeature))) {
++      // Fork: niente pagina skus-internals, cita VPN e Leo rimossi.
++      false) {
+     return &NewWebUI;
+   }
+ 
+diff --git a/chromium_src/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chromium_src/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+index ed8687494..292f39c46 100644
+--- a/chromium_src/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chromium_src/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -171,7 +171,8 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<BraveEducationPageUIConfig>());
+ #endif
+ 
+-#if BUILDFLAG(IS_BRAVE_ORIGIN_BRANDED)
++// Fork: su Linux il dialog di acquisto non serve, quindi niente pagina.
++#if BUILDFLAG(IS_BRAVE_ORIGIN_BRANDED) && !BUILDFLAG(IS_LINUX)
+   map.AddWebUIConfig(std::make_unique<BraveOriginStartupUIConfig>());
+ #endif
+ 
+diff --git a/chromium_src/components/crash/core/app/crash_reporter_client.cc b/chromium_src/components/crash/core/app/crash_reporter_client.cc
+index f4a73e15e..0f200b6ec 100644
+--- a/chromium_src/components/crash/core/app/crash_reporter_client.cc
++++ b/chromium_src/components/crash/core/app/crash_reporter_client.cc
+@@ -3,12 +3,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+  * You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-#if defined(OFFICIAL_BUILD)
+-#define BRAVE_CRASH_REPORTER_CLIENT_GET_UPLOAD_URL \
+-  return "https://cr.brave.com";
+-#else
++// Fork: nessun invio di rapporti di arresto anomalo a Brave.
+ #define BRAVE_CRASH_REPORTER_CLIENT_GET_UPLOAD_URL return std::string();
+-#endif
+ 
+ #include <components/crash/core/app/crash_reporter_client.cc>
+ #undef BRAVE_CRASH_REPORTER_CLIENT_GET_UPLOAD_URL

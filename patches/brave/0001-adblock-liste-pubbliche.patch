@@ -1,0 +1,391 @@
+diff --git a/components/brave_shields/content/browser/ad_block_subscription_filters_provider.cc b/components/brave_shields/content/browser/ad_block_subscription_filters_provider.cc
+index 843c5bf3f..692372fd5 100644
+--- a/components/brave_shields/content/browser/ad_block_subscription_filters_provider.cc
++++ b/components/brave_shields/content/browser/ad_block_subscription_filters_provider.cc
+@@ -22,13 +22,15 @@ namespace {
+ 
+ // static
+ void AddDATBufferToFilterSet(
++    uint8_t permission_mask,
+     base::OnceCallback<void(const adblock::FilterListMetadata&)> on_metadata,
+     DATFileDataBuffer buffer,
+     const perfetto::Flow& flow,
+     rust::Box<adblock::FilterSet>* filter_set) {
+   TRACE_EVENT("brave.adblock",
+               "AddDATBufferToFilterSet_SubscriptionFiltersProvider", flow);
+-  auto result = (*filter_set)->add_filter_list(buffer);
++  auto result =
++      (*filter_set)->add_filter_list_with_permissions(buffer, permission_mask);
+   if (result.result_kind == adblock::ResultKind::Success) {
+     std::move(on_metadata).Run(result.value.metadata);
+   } else {
+@@ -43,9 +45,11 @@ AdBlockSubscriptionFiltersProvider::AdBlockSubscriptionFiltersProvider(
+     AdBlockFiltersProviderManager* manager,
+     base::FilePath list_file,
+     base::RepeatingCallback<void(const adblock::FilterListMetadata&)>
+-        on_metadata_retrieved)
++        on_metadata_retrieved,
++    uint8_t permission_mask)
+     : AdBlockFiltersProvider(false, manager),
+       list_file_(list_file),
++      permission_mask_(permission_mask),
+       on_metadata_retrieved_(on_metadata_retrieved) {}
+ 
+ AdBlockSubscriptionFiltersProvider::~AdBlockSubscriptionFiltersProvider() =
+@@ -76,7 +80,7 @@ void AdBlockSubscriptionFiltersProvider::OnDATFileDataReady(
+   TRACE_EVENT("brave.adblock",
+               "AdBlockSubscriptionFiltersProvider::OnDATFileDataReady", flow);
+   std::move(cb).Run(base::BindOnce(
+-      &AddDATBufferToFilterSet,
++      &AddDATBufferToFilterSet, permission_mask_,
+       base::BindOnce(
+           [](scoped_refptr<base::SequencedTaskRunner> task_runner,
+              base::RepeatingCallback<void(const adblock::FilterListMetadata&)>
+diff --git a/components/brave_shields/content/browser/ad_block_subscription_filters_provider.h b/components/brave_shields/content/browser/ad_block_subscription_filters_provider.h
+index 49243a8c8..c7c7ae849 100644
+--- a/components/brave_shields/content/browser/ad_block_subscription_filters_provider.h
++++ b/components/brave_shields/content/browser/ad_block_subscription_filters_provider.h
+@@ -31,7 +31,8 @@ class AdBlockSubscriptionFiltersProvider : public AdBlockFiltersProvider {
+       AdBlockFiltersProviderManager* manager,
+       base::FilePath list_file,
+       base::RepeatingCallback<void(const adblock::FilterListMetadata&)>
+-          on_metadata_retrieved);
++          on_metadata_retrieved,
++      uint8_t permission_mask = 0);
+   AdBlockSubscriptionFiltersProvider(
+       const AdBlockSubscriptionFiltersProvider&) = delete;
+   AdBlockSubscriptionFiltersProvider& operator=(
+@@ -54,6 +55,7 @@ class AdBlockSubscriptionFiltersProvider : public AdBlockFiltersProvider {
+   std::string GetNameForDebugging() override;
+ 
+   base::FilePath list_file_;
++  uint8_t permission_mask_ = 0;
+ 
+   base::RepeatingCallback<void(const adblock::FilterListMetadata&)>
+       on_metadata_retrieved_;
+diff --git a/components/brave_shields/content/browser/ad_block_subscription_service_manager.cc b/components/brave_shields/content/browser/ad_block_subscription_service_manager.cc
+index a9a9ef15a..5841e4e31 100644
+--- a/components/brave_shields/content/browser/ad_block_subscription_service_manager.cc
++++ b/components/brave_shields/content/browser/ad_block_subscription_service_manager.cc
+@@ -13,6 +13,7 @@
+ #include <vector>
+ 
+ #include "base/base64url.h"
++#include "base/base_paths.h"
+ #include "base/check.h"
+ #include "base/containers/map_util.h"
+ #include "base/files/file_util.h"
+@@ -20,6 +21,7 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/json/json_value_converter.h"
+ #include "base/json/values_util.h"
++#include "base/path_service.h"
+ #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
+@@ -101,6 +103,95 @@ SubscriptionInfo BuildInfoFromDict(const GURL& sub_url,
+ const base::FilePath::CharType kSubscriptionsDir[] =
+     FILE_PATH_LITERAL("FilterListSubscriptionCache");
+ 
++// Liste predefinite del catalogo di Brave, scaricate dalle fonti pubbliche.
++// Hanno gli stessi permessi del catalogo, che le altre liste non ricevono.
++constexpr const char* kTrustedPublicLists[] = {
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2020.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2021.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2022.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2023.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2024.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2025.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2026.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-general.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/badware.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/resource-abuse.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/unbreak.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/ubo-link-shorteners.txt",
++    "https://easylist.to/easylist/easylist.txt",
++    "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-agh-online.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-unbreak.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-specific.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-social.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-unbreak.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-sugarcoat.txt",
++    "https://easylist.to/easylist/easyprivacy.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-firstparty.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-firstparty-regional.txt",
++    "https://secure.fanboy.co.nz/fanboy-cookiemonster_ubo.txt",
++    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/annoyances-cookies.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-cookie-specific.txt",
++    "https://secure.fanboy.co.nz/fanboy-mobile-notifications.txt",
++};
++constexpr char kItalianPublicList[] =
++    "https://easylist-downloads.adblockplus.org/easylistitaly.txt";
++constexpr char kPhishingPublicList[] =
++    "https://malware-filter.gitlab.io/malware-filter/phishing-filter-agh.txt";
++// Eccezioni per gli embed di Facebook e X, attive di base in Brave
++// (brave.shields.fb_embed_default e twitter_embed_default a true).
++constexpr const char* kEmbedExceptionLists[] = {
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/embed-exceptions-facebook.txt",
++    "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/embed-exceptions-twitter.txt",
++};
++constexpr uint8_t kTrustedListPermissionMask = 1;
++// Liste incluse nella release, in fork_adblock/liste/ accanto al browser: si
++// caricano dal disco, senza download e senza permessi. Non compaiono tra le
++// iscrizioni e si aggiornano con la release.
++constexpr char kBundledResourcesDir[] = "fork_adblock";
++constexpr char kBundledListsDir[] = "liste";
++constexpr const char* kBundledLists[] = {
++    "d3host.adblock",  // Turtlecute, https://adblock.turtlecute.org
++};
++
++// Titoli per le liste che non ne hanno uno nell'intestazione (altrimenti la
++// pagina dei filtri mostra l'URL).
++constexpr struct {
++  const char* url;
++  const char* title;
++} kFallbackTitles[] = {
++    {"https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-firstparty-regional.txt",
++     "Brave Firstparty regional filters"},
++    {"https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-unbreak.txt",
++     "Brave Unbreak (brave-lists)"},
++    {"https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/embed-exceptions-facebook.txt",
++     "Brave Embed Exceptions – Facebook"},
++    {"https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/embed-exceptions-twitter.txt",
++     "Brave Embed Exceptions – X (Twitter)"},
++    {"https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-general.txt",
++     "uBlock filters – General"},
++};
++
++std::optional<std::string> FallbackTitleForList(const GURL& sub_url) {
++  for (const auto& entry : kFallbackTitles) {
++    if (sub_url.spec() == entry.url) {
++      return entry.title;
++    }
++  }
++  return std::nullopt;
++}
++
++uint8_t PermissionMaskForList(const GURL& sub_url) {
++  for (const char* url : kTrustedPublicLists) {
++    if (sub_url.spec() == url) {
++      return kTrustedListPermissionMask;
++    }
++  }
++  return 0;
++}
++
+ }  // namespace
+ 
+ SubscriptionInfo::SubscriptionInfo() = default;
+@@ -253,7 +344,8 @@ void AdBlockSubscriptionServiceManager::CreateSubscription(
+           GetSubscriptionPath(sub_url).Append(kCustomSubscriptionListText),
+           base::BindRepeating(
+               &AdBlockSubscriptionServiceManager::OnListMetadata,
+-              weak_ptr_factory_.GetWeakPtr(), sub_url));
++              weak_ptr_factory_.GetWeakPtr(), sub_url),
++          PermissionMaskForList(sub_url));
+   subscription_filters_providers_.insert(
+       std::make_pair(sub_url, std::move(subscription_filters_provider)));
+ 
+@@ -294,7 +386,8 @@ void AdBlockSubscriptionServiceManager::EnableSubscription(const GURL& sub_url,
+             GetSubscriptionPath(sub_url).Append(kCustomSubscriptionListText),
+             base::BindRepeating(
+                 &AdBlockSubscriptionServiceManager::OnListMetadata,
+-                weak_ptr_factory_.GetWeakPtr(), sub_url));
++                weak_ptr_factory_.GetWeakPtr(), sub_url),
++          PermissionMaskForList(sub_url));
+     subscription_filters_provider->OnListAvailable();
+     subscription_filters_providers_.insert(
+         {sub_url, std::move(subscription_filters_provider)});
+@@ -347,6 +440,18 @@ void AdBlockSubscriptionServiceManager::OnGetDownloadManager(
+ 
+   download_manager_->CancelAllPendingDownloads();
+   LoadSubscriptionServices();
++  LoadBundledLists();
++
++  if (subscriptions_.empty()) {
++    for (const char* url : kTrustedPublicLists) {
++      CreateSubscription(GURL(url));
++    }
++    CreateSubscription(GURL(kItalianPublicList));
++    CreateSubscription(GURL(kPhishingPublicList));
++    for (const char* url : kEmbedExceptionLists) {
++      CreateSubscription(GURL(url));
++    }
++  }
+ 
+   subscription_update_timer_->Schedule(
+       kListCheckInitialDelay, kListRetryInterval,
+@@ -355,6 +460,49 @@ void AdBlockSubscriptionServiceManager::OnGetDownloadManager(
+       base::DoNothing());
+ }
+ 
++void AdBlockSubscriptionServiceManager::LoadBundledLists() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  base::FilePath module_dir;
++  if (!base::PathService::Get(base::DIR_MODULE, &module_dir)) {
++    return;
++  }
++  const base::FilePath dir = module_dir.AppendASCII(kBundledResourcesDir)
++                                 .AppendASCII(kBundledListsDir);
++  for (const char* name : kBundledLists) {
++    BundledListInfo bundled_info;
++    bundled_info.title = name;
++    bundled_lists_info_.push_back(std::move(bundled_info));
++    auto provider = std::make_unique<AdBlockSubscriptionFiltersProvider>(
++        filters_provider_manager_, dir.AppendASCII(name),
++        base::BindRepeating(
++            &AdBlockSubscriptionServiceManager::OnBundledListMetadata,
++            weak_ptr_factory_.GetWeakPtr(), bundled_lists_info_.size() - 1));
++    provider->OnListAvailable();
++    bundled_list_providers_.push_back(std::move(provider));
++  }
++}
++
++void AdBlockSubscriptionServiceManager::OnBundledListMetadata(
++    size_t index,
++    const adblock::FilterListMetadata& metadata) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (index >= bundled_lists_info_.size()) {
++    return;
++  }
++  if (metadata.title.has_value) {
++    bundled_lists_info_[index].title = std::string(metadata.title.value);
++  }
++  if (metadata.homepage.has_value) {
++    bundled_lists_info_[index].homepage = std::string(metadata.homepage.value);
++  }
++}
++
++std::vector<BundledListInfo>
++AdBlockSubscriptionServiceManager::GetBundledLists() const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  return bundled_lists_info_;
++}
++
+ void AdBlockSubscriptionServiceManager::OnListMetadata(
+     const GURL& sub_url,
+     const adblock::FilterListMetadata& metadata) {
+@@ -373,6 +521,8 @@ void AdBlockSubscriptionServiceManager::OnListMetadata(
+   // exist
+   if (!info->title && metadata.title.has_value) {
+     info->title = std::make_optional(std::string(metadata.title.value));
++  } else if (!info->title) {
++    info->title = FallbackTitleForList(sub_url);
+   }
+ 
+   if (metadata.homepage.has_value) {
+@@ -444,7 +594,8 @@ void AdBlockSubscriptionServiceManager::LoadSubscriptionServices() {
+                     kCustomSubscriptionListText),
+                 base::BindRepeating(
+                     &AdBlockSubscriptionServiceManager::OnListMetadata,
+-                    weak_ptr_factory_.GetWeakPtr(), sub_url));
++                    weak_ptr_factory_.GetWeakPtr(), sub_url),
++          PermissionMaskForList(sub_url));
+         subscription_filters_provider->OnListAvailable();
+         subscription_filters_providers_.insert(
+             std::make_pair(sub_url, std::move(subscription_filters_provider)));
+diff --git a/components/brave_shields/content/browser/ad_block_subscription_service_manager.h b/components/brave_shields/content/browser/ad_block_subscription_service_manager.h
+index fe8e59ce6..b79ea9532 100644
+--- a/components/brave_shields/content/browser/ad_block_subscription_service_manager.h
++++ b/components/brave_shields/content/browser/ad_block_subscription_service_manager.h
+@@ -73,6 +73,12 @@ struct SubscriptionInfo {
+       base::JSONValueConverter<SubscriptionInfo>*);
+ };
+ 
++// Fork: lista inclusa nella release (fork_adblock/liste), in sola lettura.
++struct BundledListInfo {
++  std::string title;
++  std::optional<std::string> homepage;
++};
++
+ // The AdBlock subscription service manager, in charge of initializing and
+ // managing AdBlock clients corresponding to custom filter list subscriptions.
+ class AdBlockSubscriptionServiceManager {
+@@ -96,6 +102,7 @@ class AdBlockSubscriptionServiceManager {
+   GURL GetListTextFileUrl(const GURL sub_url) const;
+ 
+   std::vector<SubscriptionInfo> GetSubscriptions();
++  std::vector<BundledListInfo> GetBundledLists() const;
+   void EnableSubscription(const GURL& sub_url, bool enabled);
+   void DeleteSubscription(const GURL& sub_url);
+   void RefreshSubscription(const GURL& sub_url, bool from_ui);
+@@ -125,6 +132,9 @@ class AdBlockSubscriptionServiceManager {
+ 
+   bool initialized_;
+   void LoadSubscriptionServices();
++  void LoadBundledLists();
++  void OnBundledListMetadata(size_t index,
++                             const adblock::FilterListMetadata& metadata);
+   void UpdateSubscriptionPrefs(const GURL& sub_url,
+                                const SubscriptionInfo& info);
+   void ClearSubscriptionPrefs(const GURL& sub_url);
+@@ -151,6 +161,10 @@ class AdBlockSubscriptionServiceManager {
+ 
+   std::map<GURL, std::unique_ptr<AdBlockSubscriptionFiltersProvider>>
+       subscription_filters_providers_ GUARDED_BY_CONTEXT(sequence_checker_);
++  std::vector<std::unique_ptr<AdBlockSubscriptionFiltersProvider>>
++      bundled_list_providers_ GUARDED_BY_CONTEXT(sequence_checker_);
++  std::vector<BundledListInfo> bundled_lists_info_
++      GUARDED_BY_CONTEXT(sequence_checker_);
+   std::unique_ptr<component_updater::TimerUpdateScheduler>
+       subscription_update_timer_ GUARDED_BY_CONTEXT(sequence_checker_);
+ 
+diff --git a/components/brave_shields/core/browser/ad_block_component_service_manager.cc b/components/brave_shields/core/browser/ad_block_component_service_manager.cc
+index 0f4cae956..03a664599 100644
+--- a/components/brave_shields/core/browser/ad_block_component_service_manager.cc
++++ b/components/brave_shields/core/browser/ad_block_component_service_manager.cc
+@@ -156,13 +156,6 @@ AdBlockComponentServiceManager::AdBlockComponentServiceManager(
+   // without DAT cache, the pre-existing startup-suppression flag is
+   // sufficient and we want to avoid changing behavior for users not on
+   // the new path.
+-  if (base::FeatureList::IsEnabled(features::kAdblockDATCache)) {
+-    default_gate_ = std::make_unique<ComponentProvidersGate>(
+-        true, filters_provider_manager_);
+-    additional_gate_ = std::make_unique<ComponentProvidersGate>(
+-        false, filters_provider_manager_);
+-  }
+-
+   catalog_provider_->LoadFilterListCatalog(
+       base::BindOnce(&AdBlockComponentServiceManager::OnFilterListCatalogLoaded,
+                      weak_factory_.GetWeakPtr()));
+diff --git a/components/brave_shields/core/browser/ad_block_default_resource_provider.cc b/components/brave_shields/core/browser/ad_block_default_resource_provider.cc
+index e0f1eed57..1f0280ca5 100644
+--- a/components/brave_shields/core/browser/ad_block_default_resource_provider.cc
++++ b/components/brave_shields/core/browser/ad_block_default_resource_provider.cc
+@@ -8,7 +8,9 @@
+ #include <string>
+ #include <utility>
+ 
++#include "base/base_paths.h"
+ #include "base/files/file_path.h"
++#include "base/path_service.h"
+ #include "base/task/thread_pool.h"
+ #include "brave/components/brave_component_updater/browser/dat_file_util.h"
+ #include "brave/components/brave_shields/core/browser/ad_block_component_installer.h"
+@@ -16,6 +18,7 @@
+ namespace {
+ 
+ constexpr char kAdBlockResourcesFilename[] = "resources.json";
++constexpr char kBundledResourcesDir[] = "fork_adblock";
+ 
+ }  // namespace
+ 
+@@ -28,10 +31,11 @@ AdBlockDefaultResourceProvider::AdBlockDefaultResourceProvider(
+     return;
+   }
+ 
+-  RegisterAdBlockDefaultResourceComponent(
+-      cus,
+-      base::BindRepeating(&AdBlockDefaultResourceProvider::OnComponentReady,
+-                          weak_factory_.GetWeakPtr()));
++  // Il fork non usa il Component Updater per questa libreria.
++  base::FilePath module_dir;
++  if (base::PathService::Get(base::DIR_MODULE, &module_dir)) {
++    component_path_ = module_dir.AppendASCII(kBundledResourcesDir);
++  }
+ }
+ 
+ AdBlockDefaultResourceProvider::~AdBlockDefaultResourceProvider() = default;

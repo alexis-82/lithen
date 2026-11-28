@@ -1,0 +1,45 @@
+diff --git a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
+--- a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
++++ b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
+@@ -169,7 +169,9 @@
+     NOTREACHED();
+   }
+   browser_context_ = browser_context;
+-  DownloadDictionary(GetDictionaryURL());
++  // Fork: nessuno scaricamento dei dizionari, solo quelli inclusi.
++  InformListenersOfDownloadFailure();
++  InformListenersOfInitialization();
+ }
+ 
+ bool SpellcheckHunspellDictionary::IsReady() const {
+@@ -404,6 +406,16 @@
+   base::FilePath dict_path =
+       spellcheck::GetVersionedFileName(language, dict_dir);
+ 
++  // Fork: prima i dizionari inclusi nella release, accanto al binario.
++  base::FilePath exe_dir;
++  if (base::PathService::Get(base::DIR_EXE, &exe_dir)) {
++    base::FilePath bundled = spellcheck::GetVersionedFileName(
++        language, exe_dir.AppendASCII("dictionaries"));
++    if (base::PathExists(bundled)) {
++      dict_path = bundled;
++    }
++  }
++
+   return OpenDictionaryFile(task_runner, dict_path);
+ }
+ 
+@@ -422,10 +434,9 @@
+     }
+ 
+     if (browser_context_) {
+-      // Download from the UI thread to check that |browser_context_| is
+-      // still valid.
+-      DownloadDictionary(GetDictionaryURL());
+-      return;
++      // Fork: nessuno scaricamento dei dizionari. Si usano solo quelli
++      // inclusi nella release o già presenti nel profilo.
++      InformListenersOfDownloadFailure();
+     }
+   }
+ 

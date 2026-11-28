@@ -1,0 +1,30 @@
+diff --git a/components/brave_shields/content/browser/ad_block_subscription_download_manager.cc b/components/brave_shields/content/browser/ad_block_subscription_download_manager.cc
+index 41355253d..505923920 100644
+--- a/components/brave_shields/content/browser/ad_block_subscription_download_manager.cc
++++ b/components/brave_shields/content/browser/ad_block_subscription_download_manager.cc
+@@ -11,6 +11,8 @@
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
+ #include "base/uuid.h"
+ #include "brave/components/brave_shields/core/common/brave_shield_constants.h"
+ #include "build/build_config.h"
+@@ -135,6 +137,16 @@ void AdBlockSubscriptionDownloadManager::OnDownloadStarted(
+   if (start_result == download::DownloadParams::StartResult::ACCEPTED) {
+     pending_download_guids_.insert(
+         std::pair<std::string, GURL>(guid, download_url));
++  } else if (start_result == download::DownloadParams::StartResult::BACKOFF &&
++             is_available_for_downloads_) {
++    // Fork: il servizio accetta al massimo 15 download in coda per client e
++    // rifiuta gli altri senza avviso; al primo avvio le liste sono di più.
++    // Si riprova tra poco invece di aspettare il controllo orario.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&AdBlockSubscriptionDownloadManager::StartDownload,
++                       AsWeakPtr(), download_url, false),
++        base::Seconds(30));
+   }
+ }
+ 

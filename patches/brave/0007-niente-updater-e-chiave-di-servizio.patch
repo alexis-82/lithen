@@ -1,0 +1,82 @@
+diff --git a/browser/net/brave_service_key_network_delegate_helper.cc b/browser/net/brave_service_key_network_delegate_helper.cc
+index d42e69429..467051bbb 100644
+--- a/browser/net/brave_service_key_network_delegate_helper.cc
++++ b/browser/net/brave_service_key_network_delegate_helper.cc
+@@ -54,6 +54,12 @@ int OnBeforeStartTransaction_BraveServiceKey(
+ 
+   const GURL& url = ctx->request_url();
+ 
++  // Fork: nessuna chiave di servizio, quindi nessuna intestazione.
++  const std::string services_key = BUILDFLAG(BRAVE_SERVICES_KEY);
++  if (services_key.empty()) {
++    return net::OK;
++  }
++
+   if (url.SchemeIs(url::kHttpsScheme)) {
+     const bool is_search_domain = kSearchDomains.contains(url.host());
+     if (is_search_domain ||
+diff --git a/browser/net/brave_system_request_handler.cc b/browser/net/brave_system_request_handler.cc
+index 5dba3b466..293347b51 100644
+--- a/browser/net/brave_system_request_handler.cc
++++ b/browser/net/brave_system_request_handler.cc
+@@ -5,6 +5,8 @@
+ 
+ #include "brave/browser/net/brave_system_request_handler.h"
+ 
++#include <string>
++
+ #include "brave/browser/net/brave_block_safebrowsing_urls.h"
+ #include "brave/browser/net/brave_common_static_redirect_network_delegate_helper.h"
+ #include "brave/browser/net/brave_speech_to_text_network_delegate_helper.h"
+@@ -23,6 +25,11 @@ std::string BraveServicesKeyForTesting() {
+ }
+ 
+ void AddBraveServicesKeyHeader(network::ResourceRequest* url_request) {
++  // Fork: nessuna chiave di servizio, quindi nessuna intestazione.
++  const std::string services_key = BUILDFLAG(BRAVE_SERVICES_KEY);
++  if (services_key.empty()) {
++    return;
++  }
+   if (brave::ShouldAddBraveServicesKeyHeader(url_request->url)) {
+     url_request->headers.SetHeaderIfMissing(kBraveServicesKeyHeader,
+                                             BUILDFLAG(BRAVE_SERVICES_KEY));
+diff --git a/build/commands/lib/buildArgs.ts b/build/commands/lib/buildArgs.ts
+index f440715e8..246d364e3 100644
+--- a/build/commands/lib/buildArgs.ts
++++ b/build/commands/lib/buildArgs.ts
+@@ -57,7 +57,8 @@ export function getBuildArgs(config: Config) {
+     skip_signing: !config.shouldSign(),
+     use_remoteexec: config.useRemoteExec,
+     use_libfuzzer: config.use_libfuzzer,
+-    enable_update_notifications: config.isOfficialBuild(),
++    // Fork: nessun aggiornamento automatico, si aggiorna con il comando dedicato.
++    enable_update_notifications: false,
+   }
+ 
+   if (config.targetOS !== 'ios') {
+@@ -80,10 +81,6 @@ export function getBuildArgs(config: Config) {
+ 
+   config.forwardEnvConfigVarsToObject(FORWARD_ENV_CONFIG_VARS_TO_GN_ARGS, args)
+ 
+-  if (config.isOfficialBuild()) {
+-    args.enable_updater = true
+-  }
+-
+   if (args.is_asan || args.is_ubsan || args.is_msan) {
+     // Temporarily disabling dcheck_always_on for sanitiser builds, as there
+     // are some serious reports coming back. It is necessary first to stabilise
+diff --git a/components/constants/BUILD.gn b/components/constants/BUILD.gn
+index 2598168d5..fa10f668d 100644
+--- a/components/constants/BUILD.gn
++++ b/components/constants/BUILD.gn
+@@ -12,10 +12,6 @@ declare_args() {
+   brave_services_key = ""
+ }
+ 
+-if (is_official_build) {
+-  assert(brave_services_key != "")
+-}
+-
+ buildflag_header("brave_services_key") {
+   # Please use //brave/components/constants instead.
+   visibility = [ ":*" ]

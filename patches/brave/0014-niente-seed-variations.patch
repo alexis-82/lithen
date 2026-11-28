@@ -1,0 +1,33 @@
+diff --git a/components/variations/buildflags.gni b/components/variations/buildflags.gni
+index 04a34a5b3..d3ea4ae7d 100644
+--- a/components/variations/buildflags.gni
++++ b/components/variations/buildflags.gni
+@@ -4,9 +4,6 @@
+ # You can obtain one at https://mozilla.org/MPL/2.0/.
+ 
+ declare_args() {
+-  brave_variations_server_url = "https://variations.brave.com/seed"
+-}
+-
+-if (is_official_build) {
+-  assert(brave_variations_server_url != "")
++  # Fork: nessun seed da Brave. Vuoto = Chromium non scarica il seed.
++  brave_variations_server_url = ""
+ }
+diff --git a/components/variations/command_line_utils.cc b/components/variations/command_line_utils.cc
+index 8994aec53..94b6bd739 100644
+--- a/components/variations/command_line_utils.cc
++++ b/components/variations/command_line_utils.cc
+@@ -43,6 +43,12 @@ void AppendBraveCommandLineOptions(base::CommandLine& command_line) {
+         variations::switches::kDisableVariationsSeedFetchThrottling);
+   }
+ 
++  // Fork: senza URL non si aggiunge l'opzione, e in una build non Google
++  // VariationsService non scarica il seed (IsFetchingEnabled).
++  if (variations_server_url.empty()) {
++    return;
++  }
++
+   if (!command_line.HasSwitch(variations::switches::kVariationsServerURL)) {
+     command_line.AppendSwitchASCII(variations::switches::kVariationsServerURL,
+                                    variations_server_url);

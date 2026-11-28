@@ -1,0 +1,17 @@
+# Host che il browser può contattare durante la sessione di prova.
+# Formato: HOST  MOTIVAZIONE
+#   example.org     host esatto
+#   *.example.org   l'host e tutti i suoi sottodomini
+# Ogni riga deve avere una motivazione, altrimenti l'analisi si ferma.
+# *.brave.com, *.bravesoftware.com e *.brave.software sono sempre vietati,
+# anche se scritti qui (criterio G3 della spec).
+
+# Fonti pubbliche delle liste di Shields (Task 11, patch brave/0001).
+raw.githubusercontent.com                  liste di Shields ospitate su GitHub
+easylist.to                                EasyList ed EasyPrivacy
+easylist-downloads.adblockplus.org         liste regionali di EasyList
+malware-filter.gitlab.io                   liste antimalware e antiphishing che sostituiscono Safe Browsing
+secure.fanboy.co.nz                        liste Fanboy (fastidi, social, cookie)
+
+# Le richieste delle pagine di pagine.txt non vanno elencate qui: l'analisi
+# le riconosce dal sito principale registrato nel NetLog.

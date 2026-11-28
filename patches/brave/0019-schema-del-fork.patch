@@ -1,0 +1,118 @@
+diff --git a/browser/autocomplete/brave_autocomplete_scheme_classifier.cc b/browser/autocomplete/brave_autocomplete_scheme_classifier.cc
+index b3fc8f5c4..289ce9f06 100644
+--- a/browser/autocomplete/brave_autocomplete_scheme_classifier.cc
++++ b/browser/autocomplete/brave_autocomplete_scheme_classifier.cc
+@@ -28,7 +28,8 @@ BraveAutocompleteSchemeClassifier::GetInputTypeForScheme(
+     return metrics::OmniboxInputType::EMPTY;
+   }
+   if (base::IsStringASCII(scheme) &&
+-      base::EqualsCaseInsensitiveASCII(scheme, kBraveUIScheme)) {
++      (base::EqualsCaseInsensitiveASCII(scheme, kBraveUIScheme) ||
++       base::EqualsCaseInsensitiveASCII(scheme, "brave"))) {
+     return metrics::OmniboxInputType::URL;
+   }
+ 
+diff --git a/browser/brave_content_browser_client.cc b/browser/brave_content_browser_client.cc
+index c4998c840..58991890d 100644
+--- a/browser/brave_content_browser_client.cc
++++ b/browser/brave_content_browser_client.cc
+@@ -1448,7 +1448,7 @@ void BraveContentBrowserClient::MaybeHideReferrer(
+ 
+ bool BraveContentBrowserClient::IsHandledURL(const GURL& url) {
+   // Keep the brave:// alias out of the external-protocol permission fallback.
+-  return url.SchemeIs(content::kBraveUIScheme) ||
++  return url.SchemeIs(content::kBraveUIScheme) || url.SchemeIs("brave") ||
+          ChromeContentBrowserClient::IsHandledURL(url);
+ }
+ 
+@@ -1482,7 +1482,7 @@ bool BraveContentBrowserClient::HandleURLOverrideRewrite(
+   //
+   // Scope of schema is intentionally narrower than content::HasWebUIScheme(url)
+   // which also allows both `chrome-untrusted` and `chrome-devtools`.
+-  if (!url->SchemeIs(content::kBraveUIScheme) &&
++  if (!url->SchemeIs(content::kBraveUIScheme) && !url->SchemeIs("brave") &&
+       !url->SchemeIs(content::kChromeUIScheme)) {
+     return false;
+   }
+diff --git a/chromium_src/chrome/browser/browser_about_handler.cc b/chromium_src/chrome/browser/browser_about_handler.cc
+index 8e996f7dd..9bdd52ec4 100644
+--- a/chromium_src/chrome/browser/browser_about_handler.cc
++++ b/chromium_src/chrome/browser/browser_about_handler.cc
+@@ -15,7 +15,7 @@
+ bool HandleChromeAboutAndChromeSyncRewrite(
+     GURL* url,
+     content::BrowserContext* browser_context) {
+-  if (url->SchemeIs(content::kBraveUIScheme)) {
++  if (url->SchemeIs(content::kBraveUIScheme) || url->SchemeIs("brave")) {
+     GURL::Replacements replacements;
+     replacements.SetSchemeStr(content::kChromeUIScheme);
+     *url = url->ReplaceComponents(replacements);
+diff --git a/chromium_src/chrome/browser/ui/navigator/browser_navigator.cc b/chromium_src/chrome/browser/ui/navigator/browser_navigator.cc
+index 57735176d..d58a0f08f 100644
+--- a/chromium_src/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chromium_src/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -21,7 +21,8 @@
+ namespace {
+ 
+ void UpdateBraveScheme(NavigateParams* params) {
+-  if (params->url.SchemeIs(content::kBraveUIScheme)) {
++  if (params->url.SchemeIs(content::kBraveUIScheme) ||
++      params->url.SchemeIs("brave")) {
+     GURL::Replacements replacements;
+     replacements.SetSchemeStr(content::kChromeUIScheme);
+     params->url = params->url.ReplaceComponents(replacements);
+diff --git a/chromium_src/components/sessions/content/content_serialized_navigation_driver.cc b/chromium_src/components/sessions/content/content_serialized_navigation_driver.cc
+index 057d012f4..81b15da05 100644
+--- a/chromium_src/components/sessions/content/content_serialized_navigation_driver.cc
++++ b/chromium_src/components/sessions/content/content_serialized_navigation_driver.cc
+@@ -68,7 +68,8 @@ void ContentSerializedNavigationDriver::Sanitize(
+ 
+   // Restore previous saved urls with brave:// scheme as chrome://
+   const auto& virtual_url = navigation->virtual_url();
+-  if (virtual_url.SchemeIs(content::kBraveUIScheme)) {
++  if (virtual_url.SchemeIs(content::kBraveUIScheme) ||
++      virtual_url.SchemeIs("brave")) {
+     GURL::Replacements replacements;
+     replacements.SetSchemeStr(content::kChromeUIScheme);
+     navigation->set_virtual_url(virtual_url.ReplaceComponents(replacements));
+diff --git a/chromium_src/content/browser/renderer_host/navigation_controller_impl.cc b/chromium_src/content/browser/renderer_host/navigation_controller_impl.cc
+index e8911b292..39f263d77 100644
+--- a/chromium_src/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/chromium_src/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -11,7 +11,8 @@ namespace {
+ // We want to rewrite brave -> chrome, but without setting the virtual url to
+ // brave
+ void MaybeRewriteVirtualURL(GURL* virtual_url) {
+-  if (virtual_url && virtual_url->SchemeIs(content::kBraveUIScheme)) {
++  if (virtual_url && (virtual_url->SchemeIs(content::kBraveUIScheme) ||
++                      virtual_url->SchemeIs("brave"))) {
+     GURL::Replacements replacements;
+     replacements.SetSchemeStr(content::kChromeUIScheme);
+     *virtual_url = virtual_url->ReplaceComponents(replacements);
+diff --git a/common/brave_content_client.cc b/common/brave_content_client.cc
+index 0289d7536..4bcf91ef9 100644
+--- a/common/brave_content_client.cc
++++ b/common/brave_content_client.cc
+@@ -7,6 +7,7 @@
+ 
+ #include <optional>
+ #include <string>
++#include <string_view>
+ 
+ #include "base/check.h"
+ #include "base/logging.h"
+@@ -90,6 +91,14 @@ void BraveContentClient::AddAdditionalSchemes(Schemes* schemes) {
+   schemes->secure_schemes.push_back(content::kBraveUIScheme);
+   schemes->cors_enabled_schemes.push_back(content::kBraveUIScheme);
+   schemes->savable_schemes.push_back(content::kBraveUIScheme);
++  // Fork: brave:// resta un alias dello schema del fork, perché il codice di
++  // Brave e le sue pagine contengono ancora collegamenti brave://.
++  if (std::string_view(content::kBraveUIScheme) != "brave") {
++    schemes->standard_schemes.push_back("brave");
++    schemes->secure_schemes.push_back("brave");
++    schemes->cors_enabled_schemes.push_back("brave");
++    schemes->savable_schemes.push_back("brave");
++  }
+ }
+ 
+ void BraveContentClient::AddContentDecryptionModules(
