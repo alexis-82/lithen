@@ -1,0 +1,98 @@
+diff --git a/components/sync/service/sync_prefs.cc b/components/sync/service/sync_prefs.cc
+index e8a4efe..e2777ac 100644
+--- a/components/sync/service/sync_prefs.cc
++++ b/components/sync/service/sync_prefs.cc
+@@ -613,7 +613,8 @@ void SyncPrefs::ClearAllEncryptionBootstrapTokens() {
+ CustomPassphraseBootstrapToken SyncPrefs::GetEncryptionBootstrapTokenForAccount(
+     const os_crypt_async::Encryptor& encryptor,
+     const GaiaId& gaia_id) const {
+-  if (gaia_id.empty()) {
++  // Fork: col Sync a file l'account è vuoto (vedi SyncUserSettingsImpl).
++  if (gaia_id.empty() && !IsLocalSyncEnabled()) {
+     return CustomPassphraseBootstrapToken();
+   }
+   const std::string* account_passphrase =
+@@ -631,7 +632,8 @@ void SyncPrefs::SetEncryptionBootstrapTokenForAccount(
+     const CustomPassphraseBootstrapToken& token,
+     const os_crypt_async::Encryptor& encryptor,
+     const GaiaId& gaia_id) {
+-  CHECK(!gaia_id.empty());
++  // Fork: col Sync a file l'account è vuoto (vedi SyncUserSettingsImpl).
++  CHECK(!gaia_id.empty() || IsLocalSyncEnabled());
+   SetAccountKeyedPrefValue(
+       pref_service_, prefs::internal::kSyncEncryptionBootstrapTokenPerAccount,
+       signin::GaiaIdHash::FromGaiaId(gaia_id),
+diff --git a/components/sync/service/sync_service_impl.cc b/components/sync/service/sync_service_impl.cc
+index 3f4d67c..af2d63a 100644
+--- a/components/sync/service/sync_service_impl.cc
++++ b/components/sync/service/sync_service_impl.cc
+@@ -1153,9 +1153,22 @@ void SyncServiceImpl::OnActionableProtocolError(
+                                last_actionable_error_.error_description,
+                                ERROR_REASON_ACTIONABLE_ERROR);
+       break;
+-    case DISABLE_SYNC_ON_CLIENT:
+-      if (error.error_type == NOT_MY_BIRTHDAY ||
+-          error.error_type == ENCRYPTION_OBSOLETE) {
++    case DISABLE_SYNC_ON_CLIENT: {
++      // Fork: col Sync a file un nuovo compleanno non è un azzeramento del
++      // server ma la ripartenza dopo un file ripristinato o un conflitto: la
++      // passphrase del file è la stessa e non va chiesta di nuovo. Il token si
++      // tiene da parte e si rimette dopo StopAndClear(); se il file ha un'altra
++      // passphrase il token non la apre e la richiesta arriva comunque.
++      const bool fork_local_restart =
++          IsLocalSyncEnabled() && error.error_type == NOT_MY_BIRTHDAY &&
++          crypto_.GetEncryptor();
++      CustomPassphraseBootstrapToken fork_token;
++      if (fork_local_restart) {
++        fork_token =
++            user_settings_->GetEncryptionBootstrapToken(*crypto_.GetEncryptor());
++      }
++      if (!fork_local_restart && (error.error_type == NOT_MY_BIRTHDAY ||
++          error.error_type == ENCRYPTION_OBSOLETE)) {
+         // Note: For legacy reasons, `kImplicitPassphrase` is used to represent
+         // the "unknown" state.
+         base::UmaHistogramEnumeration(
+@@ -1177,6 +1190,11 @@ void SyncServiceImpl::OnActionableProtocolError(
+       // clearing the primary account. But due to rarity of the event, this
+       // should be okay.
+       StopAndClear(ResetEngineReason::kDisableSyncOnClient);
++      if (fork_local_restart && !fork_token.IsEmpty() &&
++          crypto_.GetEncryptor()) {
++        user_settings_->SetEncryptionBootstrapToken(fork_token,
++                                                    *crypto_.GetEncryptor());
++      }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+       // On Ash, the primary account is always set and sync the feature
+@@ -1225,6 +1243,7 @@ void SyncServiceImpl::OnActionableProtocolError(
+       }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+       break;
++    }
+     case STOP_SYNC_FOR_DISABLED_ACCOUNT:
+       // Sync disabled by domain admin. Stop syncing until next restart.
+       sync_disabled_by_admin_ = true;
+diff --git a/components/sync/service/sync_user_settings_impl.cc b/components/sync/service/sync_user_settings_impl.cc
+index 0ac8ca3..63befe3 100644
+--- a/components/sync/service/sync_user_settings_impl.cc
++++ b/components/sync/service/sync_user_settings_impl.cc
+@@ -413,7 +413,9 @@ CustomPassphraseBootstrapToken
+ SyncUserSettingsImpl::GetEncryptionBootstrapToken(
+     const os_crypt_async::Encryptor& encryptor) const {
+   const GaiaId& gaia_id = delegate_->GetSyncAccountInfoForPrefs().gaia;
+-  if (gaia_id.empty()) {
++  // Fork: col Sync a file non c'è account e il token sta sotto l'account vuoto
++  // (come i dati di trasporto), così la passphrase sopravvive alla ripartenza.
++  if (gaia_id.empty() && !prefs_->IsLocalSyncEnabled()) {
+     return CustomPassphraseBootstrapToken();
+   }
+   return prefs_->GetEncryptionBootstrapTokenForAccount(encryptor, gaia_id);
+@@ -427,7 +429,7 @@ void SyncUserSettingsImpl::SetEncryptionBootstrapToken(
+     // The user must be signed in, so the only legit scenario where SyncService
+     // uses no Gaia ID is local sync (roaming profiles).
+     CHECK(prefs_->IsLocalSyncEnabled());
+-    return;
++    // Fork: col Sync a file il token si salva sotto l'account vuoto.
+   }
+   prefs_->SetEncryptionBootstrapTokenForAccount(token, encryptor, gaia_id);
+ }

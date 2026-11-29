@@ -30,11 +30,22 @@ elenco() { $EVAL "$1" chrome://bookmarks 2500 'chrome.bookmarks.search("FintoT15
 aggiorna() { $EVAL "$1" chrome://sync-internals 2500 '(()=>{const b=[...document.querySelectorAll("button,cr-button,input[type=button]")].find(e=>/Trigger GetUpdates/.test(e.innerText||e.value||""));if(!b)return "pulsante assente";b.click();return "GetUpdates richiesto"})()'; }
 problemi() { echo "  avvisi di $1: $(grep -a 'Sync a file: problema' "$T/$1.log" | sed -E 's/.*problema ([0-9]).*/\1/' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"; }
 impronta() { sha256sum "$F" | cut -c1-16; }
+# I dati entrano nel file solo con una passphrase personale (patch brave/0012), e il
+# file è cifrato: i controlli guardano se il file cambia, non i titoli al suo interno.
+PP="PassphraseFinta-T15a-x8Rq"
+gestore() { # porta metodo argomento: chiama un gestore delle impostazioni di Sync
+  $EVAL "$1" chrome://settings/braveSync 5000 "new Promise(ok=>{window.cr=window.cr||{};const o=cr.webUIResponse;const fine=setTimeout(()=>ok('nessuna risposta'),8000);cr.webUIResponse=(id,s,r)=>{if(id==='cbX'){clearTimeout(fine);ok('  $2 -> '+JSON.stringify({s,r}))}else if(o)o(id,s,r)};chrome.send('SyncSetupGetSyncStatus',['cb0']);setTimeout(()=>chrome.send('$2',['cbX','$3']),1500)})"
+}
 
 rm -rf "$T"; mkdir -p "$T/cloud"; mkdir -p "$T/log"
+# Come "crea un nuovo file" nelle impostazioni: senza il segnaposto <file>.new il
+# browser aspetta un file esistente invece di crearlo (patch brave/0012).
+touch "$F.new"
 
 echo "=== 0. Base: A crea un segnalibro"
 avvia A 9381
+gestore 9381 SyncSetupSetEncryptionPassphrase "$PP"
+pausa 10
 segnalibro 9381 FintoT15base
 pausa 15
 ls "$T/cloud" | tr '\n' ' '; echo
@@ -70,8 +81,6 @@ caso_conflitto() { # titolo azione
   echo "  file non sovrascritto: $([[ "$I" == "$(impronta)" ]] && echo sì || echo NO)"
   problemi A
   ls "$T/cloud" | grep -c 'conflict-' | sed 's/^/  copie di salvataggio: /'
-  C=$(ls "$T/cloud" | grep 'conflict-' | head -1)
-  [[ -n "$C" ]] && echo "  voci nella copia: $(grep -aoc "$3" "$T/cloud/$C")"
   segnalibro 9381 FintoT15DopoConflitto
   pausa 6
   echo "  ancora non sovrascritto: $([[ "$I" == "$(impronta)" ]] && echo sì || echo NO)"
@@ -87,9 +96,19 @@ caso_conflitto() { # titolo azione
   pausa 6
   pausa 12
   echo "  scrive di nuovo sul file: $([[ "$I" != "$(impronta)" ]] && echo sì || echo NO)"
-  echo "  voci riportate nel file: $(grep -aoc "$3" "$F")"
   echo "  ripartenza: $(grep -ac 'client più avanti' "$T/A.log")"
-  $EVAL 9381 chrome://sync-internals 2500 'document.body.innerText.split("\\n").filter(l=>/^(Transport State|User Actionable Error|Disable Reasons)/.test(l)).join("; ").replace(/\\t/g,"=")'
+  # Dopo la ripartenza (nuovo compleanno) la passphrase non va chiesta di nuovo
+  # (patch chromium/0032). Se succede è un errore: la si reinserisce solo per
+  # proseguire con i passi successivi.
+  if $EVAL 9381 chrome://sync-internals 2500 'document.body.innerText' | grep -qP '^Passphrase Required\ttrue'; then
+    echo "  ERRORE: passphrase richiesta di nuovo"
+    gestore 9381 SyncSetupSetDecryptionPassphrase "$PP"
+    I2=$(impronta)
+    segnalibro 9381 FintoT15DopoPassphrase
+    pausa 12
+    echo "  dopo la passphrase, scrive: $([[ "$I2" != "$(impronta)" ]] && echo sì || echo NO)"
+  fi
+  $EVAL 9381 chrome://sync-internals 2500 'document.body.innerText.split("\n").filter(l=>/^(Transport State|User Actionable Error|Passphrase Required)/.test(l)).join("; ").replace(/\t/g,"=")'
   problemi A
   chiudi A
   pausa 2
@@ -124,8 +143,10 @@ echo; echo "=== 4. Modificato altrove senza modifiche locali: si ricarica"
 : > "$T/A.log"; : > "$T/B.log"
 cp "$F" "$T/f1.pb"
 avvia B 9382
-pausa 5
+gestore 9382 SyncSetupSetDecryptionPassphrase "$PP"
+pausa 15
 segnalibro 9382 FintoT15AltroPC
+pausa 5
 pausa 5
 chiudi B
 pausa 2
@@ -148,10 +169,11 @@ pausa 3
 pkill -KILL -f -- "^$BIN --user-data-dir=$T/A "
 pausa 3
 echo "  blocco rimasto: $(ls "$T/cloud" | grep -c '\.lock$')"
+I=$(impronta)
 avvia A 9381
 segnalibro 9381 FintoT15DopoCrash
-pausa 5
-echo "  segnalibro nel file: $(grep -aoc FintoT15DopoCrash "$F")"
+pausa 8
+echo "  file aggiornato dopo il riavvio: $([[ "$I" != "$(impronta)" ]] && echo sì || echo NO)"
 problemi A
 chiudi A
 grep -aE 'FATAL|Check failed' "$T"/*.log | cut -c1-170 | head -4

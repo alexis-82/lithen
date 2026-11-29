@@ -1,0 +1,19 @@
+diff --git a/chrome/browser/sync/chrome_sync_client.cc b/chrome/browser/sync/chrome_sync_client.cc
+index bc219a9d11..2b9a800280 100644
+--- a/chrome/browser/sync/chrome_sync_client.cc
++++ b/chrome/browser/sync/chrome_sync_client.cc
+@@ -110,10 +110,12 @@ base::FilePath ChromeSyncClient::GetLocalSyncBackendFolder() {
+   // Only honor `kLocalSyncBackendDir` when configured via mandatory policy or
+   // command-line switch, ignoring user-modifiable, extension, or custodian
+   // preference stores.
++  // Fork: anche la cartella scelta dall'utente nelle impostazioni (Sync a file,
++  // il modo normale di attivarlo nel fork); restano escluse estensioni e
++  // controllo parentale.
+   if (local_sync_backend_dir_pref &&
+       (local_sync_backend_dir_pref->IsManaged() ||
+-       (!local_sync_backend_dir_pref->IsUserModifiable() &&
+-        !local_sync_backend_dir_pref->IsExtensionControlled() &&
++       (!local_sync_backend_dir_pref->IsExtensionControlled() &&
+         !local_sync_backend_dir_pref->IsManagedByCustodian()))) {
+     local_sync_backend_folder =
+         GetPrefService()->GetFilePath(syncer::prefs::kLocalSyncBackendDir);

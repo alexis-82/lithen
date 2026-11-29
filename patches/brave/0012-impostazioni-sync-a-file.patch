@@ -683,7 +683,7 @@ index 63576a26b..3891a1c2a 100644
    web_ui()->RegisterMessageCallback(
        "SyncGetDeviceList",
        base::BindRepeating(&BraveSyncHandler::HandleGetDeviceList,
-@@ -112,6 +145,123 @@ void BraveSyncHandler::RegisterMessages() {
+@@ -112,6 +145,127 @@ void BraveSyncHandler::RegisterMessages() {
                            base::Unretained(this)));
  }
  
@@ -797,6 +797,10 @@ index 63576a26b..3891a1c2a 100644
 +  AllowJavascript();
 +  profile_->GetPrefs()->SetBoolean(syncer::prefs::kEnableLocalSyncBackend,
 +                                   false);
++  // La chiave della passphrase salvata per il Sync a file non resta nel profilo
++  // dopo la disattivazione.
++  profile_->GetPrefs()->ClearPref(
++      syncer::prefs::internal::kSyncEncryptionBootstrapTokenPerAccount);
 +  ResolveJavascriptCallback(args[0], base::Value(true));
 +}
 +

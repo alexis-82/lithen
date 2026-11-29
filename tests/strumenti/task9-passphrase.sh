@@ -41,6 +41,9 @@ cerca() {
 
 echo "residui iniziali: $(residui)"
 rm -rf "$T"; mkdir -p "$T/A/Default" "$T/B/Default" "$T/condivisa"
+# Come "crea un nuovo file" nelle impostazioni: senza il segnaposto <file>.new il
+# browser aspetta un file esistente invece di crearlo (patch brave/0012).
+touch "$F.new"
 
 echo "=== 1. A: dati, poi passphrase"
 avvia A 9341 1
