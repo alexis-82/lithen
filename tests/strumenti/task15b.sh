@@ -2,23 +2,25 @@
 # Task 15b: pagina, file atteso, passphrase prima dei dati. Solo dati finti.
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Cartella dei profili di prova, fuori dal progetto.
-P="${BRAVE_FORK_PROVE:-/tmp/brave-fork-prove}"
+# Cartella dei profili di prova: /tmp su Linux, work/prove (ignorata da git) su Windows.
+# shellcheck source=../../scripts/host.sh
+source "$S/../../scripts/host.sh"
+P="${BRAVE_FORK_PROVE:-$PROVE_PREDEFINITA}"
 mkdir -p "$P"
 T=$P/task15b
-BIN="${BIN:-$(cd "$S/../.." && pwd)/work/src/out/Static/brave}"
+BIN="${BIN:-$BIN_PREDEFINITO}"
 EVAL="node $S/cdp-eval.mjs"
 F=$T/cloud/profile.pb
 PP='PassphraseFinta-15b-Robusta'
 pausa() { timeout "$1" tail -f /dev/null; }
-prefs() { mkdir -p "$T/$1/Default"; printf '{"sync":{"enable_local_sync_backend":%s,"local_sync_backend_dir":"%s"}}\n' "$2" "$F" > "$T/$1/Default/Preferences"; }
+prefs() { mkdir -p "$T/$1/Default"; printf '{"sync":{"enable_local_sync_backend":%s,"local_sync_backend_dir":"%s"}}\n' "$2" "$(percorso_nativo "$F")" > "$T/$1/Default/Preferences"; }
 avvia() {
-  bwrap --die-with-parent --dev-bind / / --tmpfs /etc/brave -- "$BIN" --user-data-dir="$T/$1" --remote-debugging-port="$2" --no-first-run --enable-logging=stderr >> "$T/$1.log" 2>&1 &
+  esegui_browser "$BIN" --user-data-dir="$T/$1" --remote-debugging-port="$2" --no-first-run --enable-logging=stderr >> "$T/$1.log" 2>&1 &
   eval "PID_$1=$!"; pausa 12
 }
 chiudi() {
   local porta=9391; [[ "$1" == B ]] && porta=9392
-  curl -s --max-time 5 "http://127.0.0.1:$porta/json/list" | python3 -I -c "
+  curl -s --max-time 5 "http://127.0.0.1:$porta/json/list" | "$PYTHON" -I -c "
 import json,sys,urllib.request
 for p in json.load(sys.stdin):
     if p['type']=='page': urllib.request.urlopen('http://127.0.0.1:$porta/json/close/'+p['id']).read()
@@ -42,7 +44,7 @@ rm -rf "$T"; mkdir -p "$T/cloud"
 echo "=== 1. Profilo nuovo, Sync a file spenta"
 prefs Z false; avvia Z 9393
 $EVAL 9393 chrome://settings/braveSync 4000 "$TESTO" | sed 's/^/  pagina: /'
-curl -s --max-time 5 http://127.0.0.1:9393/json/list | python3 -I -c "
+curl -s --max-time 5 http://127.0.0.1:9393/json/list | "$PYTHON" -I -c "
 import json,sys,urllib.request
 for p in json.load(sys.stdin):
     if p['type']=='page': urllib.request.urlopen('http://127.0.0.1:9393/json/close/'+p['id']).read()
@@ -89,5 +91,5 @@ pagina 9392
 problemi B
 chiudi B
 grep -aE 'FATAL|Check failed' "$T"/*.log | cut -c1-170 | head -4
-echo "residui: $(pgrep -f "[u]ser-data-dir=$T/" | wc -l)"
+echo "residui: $(processi_browser "$T")"
 echo fine

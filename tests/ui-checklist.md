@@ -44,6 +44,20 @@ Esito: **ok** = nessun residuo, **residuo** = da trattare, **a mano** = da verif
 
 Pagine di Chromium aperte ma estranee a `componenti.txt`, quindi lasciate così per i Non-Goals: `notebooks-internals`, `on-device-internals`. Le voci `glic`, `glic-experimental-opt-in`, `private-ai-internals`, `skills` e `whats-new` sono elencate in `chrome://chrome-urls`, ma non si aprono.
 
+## Windows (Task 44)
+
+Build `Static` v1.100.60, 2026-12-06, profilo nuovo, `node tests/ui-scan.mjs 9350` da Git Bash (senza `bwrap`: le policy di sistema stanno nel registro, vuoto su questo PC). Usare percorsi assoluti per `--user-data-dir`: quelli relativi il browser li risolve rispetto alla sua cartella.
+
+| Voce | Esito |
+|---|---|
+| Pagine dei componenti rimossi (Rewards, Wallet, Leo, VPN, News, Talk, Playlist, Tor, SKU, feedback, updater) | Assenti, come su Linux |
+| `lithen://brave-origin-startup/` (dialog di acquisto) | Si apriva con "Acquista Lithen": la patch `brave/0009` la toglieva solo su Linux. Corretto, ora assente anche su Windows |
+| `lithen://glic` (Gemini in Chrome) | Si apriva e caricava `gemini.google.com/glic`: `kGlic` in Chromium è acceso di base su Windows e Mac. Corretto con la patch `chromium/0036`, ora assente come su Linux |
+| `lithen://contextual-tasks` | Reindirizzava alla modalità IA di Google Search (`ContextualTasksUiService::HandleNavigation`, attivo perché `kContextualTasksSidePanel` è acceso di base su tutti i desktop). Decisione dell'utente del 2026-12-06: toglierla. Patch `chromium/0037` (funzione spenta su tutte le piattaforme), ora pagina d'errore come le altre rimosse. Vale anche per Linux: da confermare alla prossima build Linux |
+| Impostazioni | Stesse voci di Linux: "applicazioni in background" spenta, copyright di Lithen in "Informazioni" |
+| Stringhe con "Brave" (`tests/marchio/conta-brave.py`) | 0 non ammesse in inglese e italiano |
+| Controlli a mano (menu, barra degli strumenti, barra laterale, menu del tasto destro, nuova scheda, niente Gemini né modalità IA) | ok, controllati dall'utente il 2026-12-06 |
+
 ## Da controllare a mano
 
 Lo script non può vederli. Controllati dall'utente il 2026-11-05.

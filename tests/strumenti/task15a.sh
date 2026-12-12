@@ -2,23 +2,25 @@
 # Conflitti del file di Sync. Solo dati finti.
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Cartella dei profili di prova, fuori dal progetto.
-P="${BRAVE_FORK_PROVE:-/tmp/brave-fork-prove}"
+# Cartella dei profili di prova: /tmp su Linux, work/prove (ignorata da git) su Windows.
+# shellcheck source=../../scripts/host.sh
+source "$S/../../scripts/host.sh"
+P="${BRAVE_FORK_PROVE:-$PROVE_PREDEFINITA}"
 mkdir -p "$P"
 T=$P/task15a
-BIN="${BIN:-$(cd "$S/../.." && pwd)/work/src/out/Static/brave}"
+BIN="${BIN:-$BIN_PREDEFINITO}"
 EVAL="node $S/cdp-eval.mjs"
 F=$T/cloud/profile.pb
 pausa() { timeout "$1" tail -f /dev/null; }
 avvia() { # nome porta
-  [[ -f "$T/$1/Default/Preferences" ]] || { mkdir -p "$T/$1/Default"; printf '{"sync":{"enable_local_sync_backend":true,"local_sync_backend_dir":"%s"}}\n' "$F" > "$T/$1/Default/Preferences"; }
-  bwrap --die-with-parent --dev-bind / / --tmpfs /etc/brave -- "$BIN" --user-data-dir="$T/$1" --remote-debugging-port="$2" --no-first-run --enable-logging=stderr >> "$T/$1.log" 2>&1 &
+  [[ -f "$T/$1/Default/Preferences" ]] || { mkdir -p "$T/$1/Default"; printf '{"sync":{"enable_local_sync_backend":true,"local_sync_backend_dir":"%s"}}\n' "$(percorso_nativo "$F")" > "$T/$1/Default/Preferences"; }
+  esegui_browser "$BIN" --user-data-dir="$T/$1" --remote-debugging-port="$2" --no-first-run --enable-logging=stderr >> "$T/$1.log" 2>&1 &
   eval "PID_$1=$!"
   pausa 15
 }
 chiudi() { # nome: chiusura normale dalla finestra
   local porta=9381; [[ "$1" == B ]] && porta=9382
-  curl -s --max-time 5 "http://127.0.0.1:$porta/json/list" | python3 -I -c "
+  curl -s --max-time 5 "http://127.0.0.1:$porta/json/list" | "$PYTHON" -I -c "
 import json,sys,urllib.request
 for p in json.load(sys.stdin):
     if p['type']=='page': urllib.request.urlopen('http://127.0.0.1:$porta/json/close/'+p['id']).read()
@@ -126,7 +128,9 @@ cp "$T/stato-base.pb" "$F"
 pausa 1
 aggiorna 9381' FintoT15primoA
 
-echo; echo "=== 3. Copia in conflitto del client cloud"
+# Dopo le ripartenze dei casi 2 lo stato di base è di un'altra sincronizzazione
+# (altro compleanno): la copia non si può unire, si avvisa soltanto.
+echo; echo "=== 3. Copia in conflitto di un'altra sincronizzazione: non usata"
 : > "$T/A.log"
 cp "$T/stato-base.pb" "$T/cloud/profile (conflicted copy 2026-11-05 120000).pb"
 I=$(sha256sum "$T/cloud/profile (conflicted copy 2026-11-05 120000).pb" | cut -c1-16)
@@ -162,11 +166,42 @@ elenco 9381 | grep -c AltroPC | sed 's/^/  AltroPC dopo: /'
 problemi A
 chiudi A
 
+# Come con il client cloud in pausa su un PC: due rami dallo stesso file. Il ramo
+# di B diventa la copia in conflitto, quello di A resta il file.
+echo; echo "=== 4b. Copia in conflitto dello stesso file: unita"
+: > "$T/A.log"; : > "$T/B.log"
+C="$T/cloud/profile (conflicted copy 2026-12-07 120000).pb"
+cp "$F" "$T/ramo-base.pb"
+avvia B 9382
+segnalibro 9382 FintoT15RamoB
+pausa 10
+chiudi B
+pausa 2
+cp "$F" "$T/ramo-b.pb"
+cp "$T/ramo-base.pb" "$F"
+avvia A 9381
+segnalibro 9381 FintoT15RamoA
+pausa 10
+cp "$T/ramo-b.pb" "$C"
+aggiorna 9381
+pausa 10
+echo "  A: $(elenco 9381 | grep -o 'FintoT15Ramo[AB]' | sort | tr '\n' ' ')"
+problemi A
+echo "  copia rinominata in .unita: $([[ ! -e "$C" && -e "$C.unita" ]] && echo sì || echo NO)"
+chiudi A
+pausa 2
+avvia B 9382
+pausa 10
+echo "  B: $(elenco 9382 | grep -o 'FintoT15Ramo[AB]' | sort | tr '\n' ' ')"
+problemi B
+chiudi B
+rm -f "$C" "$C.unita"
+
 echo; echo "=== 5. Spegnimento brusco: il blocco di un processo morto non ferma il riavvio"
 : > "$T/A.log"
 avvia A 9381
 pausa 3
-pkill -KILL -f -- "^$BIN --user-data-dir=$T/A "
+if ((HOST_WINDOWS)); then kill -KILL "$PID_A"; else pkill -KILL -f -- "^$BIN --user-data-dir=$T/A "; fi
 pausa 3
 echo "  blocco rimasto: $(ls "$T/cloud" | grep -c '\.lock$')"
 I=$(impronta)
@@ -177,5 +212,5 @@ echo "  file aggiornato dopo il riavvio: $([[ "$I" != "$(impronta)" ]] && echo s
 problemi A
 chiudi A
 grep -aE 'FATAL|Check failed' "$T"/*.log | cut -c1-170 | head -4
-echo "residui: $(pgrep -fc -- "user-data-dir=$T/" || true)"
+echo "residui: $(processi_browser "$T")"
 echo fine

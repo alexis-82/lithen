@@ -1,0 +1,109 @@
+diff --git a/browser/ui/views/brave_origin/brave_origin_startup_view.cc b/browser/ui/views/brave_origin/brave_origin_startup_view.cc
+index b75048110..916773cfa 100644
+--- a/browser/ui/views/brave_origin/brave_origin_startup_view.cc
++++ b/browser/ui/views/brave_origin/brave_origin_startup_view.cc
+@@ -42,7 +42,7 @@
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+ #include "brave/components/brave_origin/switches.h"
+ #endif
+ 
+@@ -94,7 +94,7 @@ bool BraveOriginStartupView::ShouldShowDialog(PrefService* local_state) {
+     return false;
+   }
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           brave_origin::switches::kSkipOriginStartupDialog)) {
+     // Persist acceptance so future launches without the switch also skip
+diff --git a/components/brave_origin/brave_origin_prefs.cc b/components/brave_origin/brave_origin_prefs.cc
+index 10aa5303f..9320f3b33 100644
+--- a/components/brave_origin/brave_origin_prefs.cc
++++ b/components/brave_origin/brave_origin_prefs.cc
+@@ -18,9 +18,9 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterBooleanPref(kOriginPurchaseValidated, false);
+   // Whether Origin policies were enforced in the previous session.
+   registry->RegisterBooleanPref(kOriginPoliciesWereEnforced, false);
+-#if BUILDFLAG(IS_LINUX)
+-  // Whether the user accepted the Linux free tier without purchasing.
+-  registry->RegisterBooleanPref(kOriginFreeTierAccepted, false);
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  // Fork: Origin gratuito su Linux e Windows, niente dialog di acquisto.
++  registry->RegisterBooleanPref(kOriginFreeTierAccepted, true);
+ #endif
+ }
+ 
+diff --git a/components/brave_origin/brave_origin_service.cc b/components/brave_origin/brave_origin_service.cc
+index b8c635cc4..9e5ce8acf 100644
+--- a/components/brave_origin/brave_origin_service.cc
++++ b/components/brave_origin/brave_origin_service.cc
+@@ -67,7 +67,7 @@ BraveOriginService::BraveOriginService(
+   CHECK(profile_prefs_);
+   CHECK(!profile_id_.empty());
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   // On Linux, treat free tier acceptance as a valid purchase so policies
+   // are applied immediately at startup without waiting for the SKU check.
+   if (local_state_->GetBoolean(kOriginFreeTierAccepted)) {
+@@ -250,7 +250,7 @@ void BraveOriginService::OnCredentialSummary(
+       local_state_ && local_state_->GetBoolean(kOriginPurchaseValidated);
+ #endif
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   // On Linux, free tier acceptance overrides the SKU result so that
+   // policies remain active even when there is no purchase credential.
+   if (!purchased && local_state_ &&
+@@ -311,7 +311,7 @@ bool BraveOriginService::EnsureSkusConnected() {
+   return !!skus_service_;
+ }
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+ void BraveOriginService::AcceptFreeTier() {
+   if (local_state_) {
+     local_state_->SetBoolean(kOriginFreeTierAccepted, true);
+diff --git a/components/brave_origin/brave_origin_service.h b/components/brave_origin/brave_origin_service.h
+index 392b1ab7e..04543a1b0 100644
+--- a/components/brave_origin/brave_origin_service.h
++++ b/components/brave_origin/brave_origin_service.h
+@@ -81,7 +81,7 @@ class BraveOriginService : public KeyedService {
+   // is needed for the changes to fully take effect.
+   bool NeedsRestart() const;
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   // Accept the Linux free tier: sets the kOriginFreeTierAccepted pref and
+   // marks the policy manager as purchased so policies take effect.
+   void AcceptFreeTier();
+diff --git a/components/brave_origin/brave_origin_settings_handler_impl.cc b/components/brave_origin/brave_origin_settings_handler_impl.cc
+index d02cdc52a..0aabbc05e 100644
+--- a/components/brave_origin/brave_origin_settings_handler_impl.cc
++++ b/components/brave_origin/brave_origin_settings_handler_impl.cc
+@@ -93,7 +93,7 @@ void BraveOriginSettingsHandlerImpl::GetNeedsRestart(
+ }
+ 
+ void BraveOriginSettingsHandlerImpl::ProceedFree(ProceedFreeCallback callback) {
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   brave_origin_service_->AcceptFreeTier();
+   std::move(callback).Run(true);
+ #else
+diff --git a/components/brave_origin/pref_names.h b/components/brave_origin/pref_names.h
+index 79683eb31..1e360faf4 100644
+--- a/components/brave_origin/pref_names.h
++++ b/components/brave_origin/pref_names.h
+@@ -27,7 +27,7 @@ inline constexpr char kOriginPurchaseValidated[] =
+ inline constexpr char kOriginPoliciesWereEnforced[] =
+     "brave.origin.policies_were_enforced";
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+ // Whether the user accepted the Linux free tier without purchasing.
+ // Stored in local state so the startup dialog doesn't re-show, but
+ // distinct from kOriginPurchaseValidated so we know they haven't paid.

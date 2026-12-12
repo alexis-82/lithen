@@ -30,3 +30,12 @@ Sui siti veri le richieste cambiano a ogni caricamento (aste pubblicitarie, cont
 ## Esiti
 
 2026-11-06, dopo le correzioni: 41 prove deterministiche su 41 uguali con 120 s di attesa. Sui siti veri il fork blocca in più alcune richieste sul sito stesso: differenza accettata dall'utente, ripensabile (vedi `docs/verifica-servizi.md`). Dettagli nella sezione "Confronto con Brave su adblock e impronta" di `docs/verifica-servizi.md`.
+
+**Windows**, 2026-12-06 (Task 44), `tests/confronto/esegui.sh fork work/src/out/Static/lithen.exe` da Git Bash. Brave Origin per Windows non è stato installato come riferimento, perché porterebbe servizi e attività pianificate proprie nella stessa prova del background. Gli esiti sono confrontati con quelli di Linux:
+
+- prove 1-3: uguali a Linux (bloccati Facebook Pixel, Hotjar, Criteo, Taboola; elementi generici visibili);
+- prova 4: canvas e audio cambiano tra siti, pixel WebGL no, `deviceMemory` cambia sui 6 siti (32, 16, 8, 4), come su Linux. `hardwareConcurrency` qui cambia anche tra siti (Brave lo varia tra 2 e il valore vero; sul PC Linux non era cambiato): protezione uguale o maggiore, non dovuta al fork;
+- prova 5: valori coerenti con Windows (user agent `Windows NT 10.0`, renderer ANGLE Direct3D11);
+- prova 6: Repubblica 21 bloccate su 222, Corriere 28 su 367, Il Meteo 10 su 124, stesso ordine di grandezza di Linux.
+
+Su Windows Python impiega più di 1 s ad aprire i server della prova 4: lo script ora aspetta che rispondano (prima `deviceMemory` risultava vuoto su una pagina d'errore).

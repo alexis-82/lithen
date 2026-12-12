@@ -1,0 +1,15 @@
+diff --git a/chrome/browser/ui/webui/help/BUILD.gn b/chrome/browser/ui/webui/help/BUILD.gn
+--- a/chrome/browser/ui/webui/help/BUILD.gn
++++ b/chrome/browser/ui/webui/help/BUILD.gn
+@@ -54,7 +54,10 @@
+   }
+ 
+   if (is_win) {
+-    if (is_official_build) {
++    # Lithen: nessun Google Update (Omaha) su Windows. La pagina di aiuto lo
++    # cercava via COM e mostrava l'errore 0x80040154 con un link a Brave; gli
++    # aggiornamenti li annuncia brave/browser/lithen_update.
++    if (false) {
+       sources = [ "version_updater_win.cc" ]
+       deps += [
+         "//chrome/app:generated_resources_grit",

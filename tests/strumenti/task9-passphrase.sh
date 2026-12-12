@@ -2,27 +2,34 @@
 # Passphrase personale su Sync a file. Un solo browser alla volta, solo dati finti.
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Cartella dei profili di prova, fuori dal progetto.
-P="${BRAVE_FORK_PROVE:-/tmp/brave-fork-prove}"
+# Cartella dei profili di prova: /tmp su Linux, work/prove (ignorata da git) su Windows.
+# shellcheck source=../../scripts/host.sh
+source "$S/../../scripts/host.sh"
+P="${BRAVE_FORK_PROVE:-$PROVE_PREDEFINITA}"
 mkdir -p "$P"
 T=$P/task9-pp
-BIN="${BIN:-$(cd "$S/../.." && pwd)/work/src/out/Static/brave}"
+BIN="${BIN:-$BIN_PREDEFINITO}"
 EVAL="node $S/cdp-eval.mjs"
 PW='PasswordFinta-Task9-7Q2x'
 PP='PassphraseFinta-Task9-kV4m'
 F=$T/condivisa/profile.pb
 
 pausa() { timeout "$1" tail -f /dev/null; }
-residui() { pgrep -fc -- "user-data-dir=$S/task9" || true; }
+residui() { processi_browser "$T"; }
 avvia() {
   [[ "$(residui)" == 0 ]] || { echo "ERRORE: browser ancora attivo"; exit 1; }
   [[ -f "$T/$1/Default/Preferences" ]] || \
-    printf '{"sync":{"enable_local_sync_backend":true,"local_sync_backend_dir":"%s"}}\n' "$F" > "$T/$1/Default/Preferences"
-  bwrap --die-with-parent --dev-bind / / --tmpfs /etc/brave -- "$BIN" --user-data-dir="$T/$1" --remote-debugging-port="$2" --no-first-run --skip-origin-startup-dialog > "$T/$1-$3.log" 2>&1 &
+    printf '{"sync":{"enable_local_sync_backend":true,"local_sync_backend_dir":"%s"}}\n' "$(percorso_nativo "$F")" > "$T/$1/Default/Preferences"
+  esegui_browser "$BIN" --user-data-dir="$T/$1" --remote-debugging-port="$2" --no-first-run --skip-origin-startup-dialog > "$T/$1-$3.log" 2>&1 &
   PID=$!
   pausa 15
 }
-chiudi() { pkill -TERM -f -- "^$BIN --user-data-dir=$T/$1 "; wait "$PID"; echo "chiusura: $?, residui: $(residui)"; }
+chiudi() {
+  # Su Windows non c'è SIGTERM per un'app grafica: chiusura normale dalle schede.
+  if ((HOST_WINDOWS)); then local porta=9341; [[ "$1" == B ]] && porta=9342; chiudi_schede "$porta"
+  else pkill -TERM -f -- "^$BIN --user-data-dir=$T/$1 "; fi
+  wait "$PID"; echo "chiusura: $?, residui: $(residui)"
+}
 stato() { $EVAL "$1" chrome://sync-internals 3000 'document.body.innerText.split("\n").filter(l=>/^(Transport State|User Actionable Error|Explicit Passphrase|Passphrase Required|Passphrase Type|Cryptographer Has Pending)/.test(l)).join("; ").replace(/\t/g,"=")'; }
 leggi() {
   $EVAL "$1" chrome://bookmarks 3000 'chrome.bookmarks.search("FintoTask9").then(r=>"segnalibri: "+JSON.stringify(r.map(b=>b.title)))'

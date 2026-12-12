@@ -13,5 +13,13 @@ easylist-downloads.adblockplus.org         liste regionali di EasyList
 malware-filter.gitlab.io                   liste antimalware e antiphishing che sostituiscono Safe Browsing
 secure.fanboy.co.nz                        liste Fanboy (fastidi, social, cookie)
 
+# Avviso di nuova release (Task 34b): manifesto firmato, al massimo una volta al giorno.
+www.lithen.it                              manifesto update.json dell'avviso di nuova release
+
+# Proxy di sistema su Windows (Task 43): con "Rileva automaticamente impostazioni"
+# attivo il browser cerca il file di configurazione del proxy sulla rete locale.
+# È un nome senza dominio, risolto solo nella LAN: non esce su Internet.
+wpad                                       rilevamento del proxy (WPAD) chiesto dalle impostazioni di Windows
+
 # Le richieste delle pagine di pagine.txt non vanno elencate qui: l'analisi
 # le riconosce dal sito principale registrato nel NetLog.

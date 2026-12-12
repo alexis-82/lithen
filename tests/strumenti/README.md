@@ -10,6 +10,8 @@ Script usati nelle verifiche dei servizi di rete. Pilotano il browser via DevToo
 - `privacy-prova.mjs PORTA`: filtro dei parametri e debounce.
 - `sb-diag.mjs PORTA`: stato reale di Safe Browsing.
 - `task9-passphrase.sh`, `task14.sh`, `task15a.sh`, `task15b.sh`: scenari completi di Sync a file, processi in background e conflitti.
+- `t45-pc.sh`: Sync tra due PC (Linux e Windows) su un file di prova in una cartella sincronizzata; un comando per passo, da lanciare su ciascun PC.
+- `task34b.sh [scenario...]`: avviso di nuova release con il manifesto servito in locale (`--lithen-update-url`): uguale, alterato, irraggiungibile, spento; `nuovo` su una build con revisione più bassa di quella pubblicata.
 
 Gli scenari creano i profili in `$BRAVE_FORK_PROVE` (predefinito `/tmp/brave-fork-prove`) e usano solo dati finti.
 

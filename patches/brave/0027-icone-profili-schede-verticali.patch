@@ -16,7 +16,7 @@ new file mode 100644
 index 000000000..13494033e
 --- /dev/null
 +++ b/browser/ui/views/frame/vertical_tabs/profile_switcher_bar.cc
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,270 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this file,
 + * You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -41,6 +41,7 @@ index 000000000..13494033e
 +#include "chrome/browser/ui/color/chrome_color_id.h"
 +#include "chrome/browser/ui/profiles/profile_colors_util.h"
 +#include "chrome/browser/ui/profiles/profile_picker.h"
++#include "chrome/grit/branded_strings.h"
 +#include "chrome/grit/generated_resources.h"
 +#include "components/prefs/pref_service.h"
 +#include "ui/base/l10n/l10n_util.h"
@@ -199,7 +200,7 @@ index 000000000..13494033e
 +      ui::ImageModel::FromVectorIcon(kLeoPlusAddIcon,
 +                                     kColorBraveVerticalTabNTBIconColor,
 +                                     kAddIconSize),
-+      l10n_util::GetStringUTF16(IDS_PROFILES_ADD_PROFILE_LABEL)));
++      l10n_util::GetStringUTF16(IDS_PROFILE_MENU_ADD_PROFILE)));
 +
 +  PreferredSizeChanged();
 +  InvalidateLayout();

@@ -48,8 +48,8 @@ index ed8687494..292f39c46 100644
  #endif
  
 -#if BUILDFLAG(IS_BRAVE_ORIGIN_BRANDED)
-+// Fork: su Linux il dialog di acquisto non serve, quindi niente pagina.
-+#if BUILDFLAG(IS_BRAVE_ORIGIN_BRANDED) && !BUILDFLAG(IS_LINUX)
++// Fork: su Linux e Windows il dialog di acquisto non serve, quindi niente pagina.
++#if BUILDFLAG(IS_BRAVE_ORIGIN_BRANDED) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_WIN)
    map.AddWebUIConfig(std::make_unique<BraveOriginStartupUIConfig>());
  #endif
  

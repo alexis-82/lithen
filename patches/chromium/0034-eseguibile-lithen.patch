@@ -1,0 +1,33 @@
+diff --git a/chrome/chrome_proxy/chrome_proxy_main_win.cc b/chrome/chrome_proxy/chrome_proxy_main_win.cc
+--- a/chrome/chrome_proxy/chrome_proxy_main_win.cc
++++ b/chrome/chrome_proxy/chrome_proxy_main_win.cc
+@@ -15,7 +15,7 @@
+ namespace {
+ 
+ constexpr base::FilePath::CharType kChromeExecutable[] =
+-    FILE_PATH_LITERAL("brave.exe");
++    FILE_PATH_LITERAL("lithen.exe");
+ #if 0
+     FILE_PATH_LITERAL("chrome.exe");
+ #endif
+diff --git a/chrome/installer/mini_installer/chrome.release b/chrome/installer/mini_installer/chrome.release
+--- a/chrome/installer/mini_installer/chrome.release
++++ b/chrome/installer/mini_installer/chrome.release
+@@ -6,7 +6,7 @@
+ #
+ # Chrome Application dir entries, sorted alphabetically.
+ #
+-brave.exe: %(ChromeDir)s\
++lithen.exe: %(ChromeDir)s\
+ chrome_proxy.exe: %(ChromeDir)s\
+ #
+ # Chrome version dir assembly manifest.
+@@ -18,7 +18,7 @@
+ #
+ # Chrome version dir entries, sorted alphabetically.
+ #
+-brave.exe.sig: %(VersionDir)s\
++lithen.exe.sig: %(VersionDir)s\
+ brave_vpn_helper.exe: %(VersionDir)s\
+ brave_vpn_wireguard_service.exe: %(VersionDir)s\BraveVpnWireguardService\
+ tunnel.dll: %(VersionDir)s\BraveVpnWireguardService\

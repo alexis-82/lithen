@@ -21,6 +21,10 @@ Cosa cambia (Task 20-23):
     vettoriale di menu e finestre copiata da branding/product.icon;
   - nomi tecnici: cartella del profilo, file .desktop, pacchetto, file BRANDING,
     metadati dell'installer Linux, schema delle pagine interne (brave://);
+  - Windows (Task 40): install mode di tutti i canali (nomi, ProgID, schema di
+    avvio, GUID e CLSID derivati da NOME_PACCHETTO, prefisso SID della sandbox),
+    profilo in %LOCALAPPDATA%\\CARTELLA_PROFILO, chiavi di registro dell'installer
+    e icone .ico dal logo;
   - attribuzione: al copyright della pagina "Informazioni" si aggiunge la
     riga di copyright riscritta: autori del fork come titolari, derivazione da
     Brave e Chromium, licenza, URL_SORGENTI ed EMAIL_BUG (in italiano nella traduzione it);
@@ -38,6 +42,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import uuid
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -51,6 +56,9 @@ NOME_BRAVE = re.compile(r"\bBrave(?: Origin| Browser)?\b(?! (?:Software|Authors|
 MESSAGGIO = re.compile(r"<message\b[^>]*(?<!/)>.*?</message>", re.S)
 # Messaggio della pagina "Informazioni" a cui si aggiunge l'attribuzione (Task 23).
 ATTRIBUZIONE = 'name="IDS_ABOUT_VERSION_COPYRIGHT"'
+# Nome dell'azienda: editore in "App installate" su Windows e pagina "Informazioni".
+AZIENDA = 'name="IDS_ABOUT_VERSION_COMPANY_NAME"'
+AZIENDA_BRAVE = "Brave Software Inc"
 TRADUZIONE = re.compile(r'(<translation id=")(\d+)(">)(.*?)(</translation>)', re.S)
 # Anche la cartella "brave": alcune risorse la indicano per nome invece che con
 # il marchio in uso, ad esempio l'icona predefinita delle finestre nelle build
@@ -164,6 +172,7 @@ def stringhe(git, nome, autori, schema, url, email_bug, fp, risultato):
     copyright_xtb = {"it": f'Copyright © <ph name="YEAR"/> {escape_xml(autori)}. {copyright_it}',
                      None: f'Copyright © <ph name="YEAR"/> The {nome} Authors. {copyright_en}'}
     con_aggiunta = set()
+    azienda = set()  # nome dell'azienda: gli autori del fork, anche nelle traduzioni
     conservati = set()  # messaggi inglesi con "Brave" lasciato apposta (es. "Brave Search")
     for percorso in git.file:
         if not percorso.endswith((".grd", ".grdp")) or "node_modules/" in percorso:
@@ -175,6 +184,8 @@ def stringhe(git, nome, autori, schema, url, email_bug, fp, risultato):
         def cambia(m):
             vecchio = m.group(0)
             nuovo = sostituisci(vecchio)
+            if AZIENDA in vecchio and AZIENDA_BRAVE in vecchio:
+                nuovo = nuovo.replace(AZIENDA_BRAVE, f"The {nome} Authors")
             if ATTRIBUZIONE in vecchio:
                 nuovo = re.sub(r"(>)\s*.*?(\s*</message>)$",
                                lambda f: f.group(1) + "\n            " + copyright_msg + f.group(2),
@@ -191,6 +202,8 @@ def stringhe(git, nome, autori, schema, url, email_bug, fp, risultato):
                     return vecchio  # messaggio non analizzabile: lasciato com'è
                 if ATTRIBUZIONE in vecchio:
                     con_aggiunta.add(impronta(fp, vecchio))
+                if AZIENDA in vecchio and AZIENDA_BRAVE in vecchio:
+                    azienda.add(impronta(fp, vecchio))
             return nuovo
 
         nuovo = MESSAGGIO.sub(cambia, testo)
@@ -218,6 +231,9 @@ def stringhe(git, nome, autori, schema, url, email_bug, fp, risultato):
             if m.group(2) in con_aggiunta:
                 lingua = re.search(r"_([A-Za-z0-9-]+)\.xtb$", percorso).group(1)
                 testo_tradotto = copyright_xtb.get(lingua, copyright_xtb[None])
+            if m.group(2) in azienda:
+                lingua = re.search(r"_([A-Za-z0-9-]+)\.xtb$", percorso).group(1)
+                testo_tradotto = escape_xml(autori) if lingua == "it" else f"The {nome} Authors"
             return m.group(1) + mappa[m.group(2)] + m.group(3) + testo_tradotto + m.group(5)
 
         nuovo = TRADUZIONE.sub(traduci, testo)
@@ -513,8 +529,253 @@ def nomi_tecnici(git, v, risultato):
         nuovo = re.sub(r"^(PRODUCT_(?:FULL|SHORT)NAME=)Brave Origin", rf"\g<1>{nome}", testo, flags=re.M)
         nuovo = re.sub(r"^(PRODUCT_INSTALLER_(?:FULL|SHORT)NAME=)Brave Origin", rf"\g<1>{nome}", nuovo, flags=re.M)
         nuovo = re.sub(r"^(COMPANY_(?:FULL|SHORT)NAME=).*$", rf"\g<1>{v['AUTORI']}", nuovo, flags=re.M)
+        # Copyright delle risorse di versione (Windows) e dei metadati: gli autori del
+        # fork; l'attribuzione a Brave e Chromium resta in NOTICE e in "Informazioni".
+        nuovo = re.sub(r"^(COPYRIGHT=).*$", rf"\g<1>Copyright 2026 {v['AUTORI']}.", nuovo, flags=re.M)
         risultato[percorso] = nuovo.encode("utf-8")
     sostituzioni_esatte(git, risultato, coppie)
+
+
+# Install mode di Windows (Task 40): indice del canale -> (suffisso del nome,
+# lettera dei ProgID, suffisso dello schema per l'avvio da altre app).
+CANALI_WIN = {
+    "STABLE_INDEX": ("", "", ""),
+    "BETA_INDEX": (" Beta", "B", "-beta"),
+    "DEV_INDEX": (" Dev", "D", "-dev"),
+    "NIGHTLY_INDEX": (" Nightly", "S", "-nightly"),
+    "DEVELOPER_INDEX": (" Development", "X", "-development"),
+}
+# Origine comune dei prefissi SID della sandbox di Chromium e Brave: cambia solo
+# l'ultimo numero, che distingue l'installazione.
+SID_SANDBOX = 'L"S-1-15-2-3251537155-1984446955-2931258699-841473695-1938553385-"'
+
+
+def guid_win(v, canale, campo):
+    """GUID stabile del fork: dipende solo da NOME_PACCHETTO, canale e campo.
+
+    Così non va conservato a mano e resta lo stesso a ogni build; è comunque
+    diverso da quelli di Brave e Brave Origin, scritti nei sorgenti."""
+    return uuid.uuid5(uuid.NAMESPACE_DNS, f"{campo}.{canale}.windows.{v['NOME_PACCHETTO']}.fork")
+
+
+def guid_registro(u):
+    return "{" + str(u).upper() + "}"
+
+
+def guid_struttura(u):
+    b = u.bytes
+    coda = ", ".join(f"0x{x:02x}" for x in b[8:])
+    return f"{{0x{u.time_low:08x}, 0x{u.time_mid:04x}, 0x{u.time_hi_version:04x}, {{{coda}}}}}"
+
+
+def sostituisci_uno(testo, schema, nuovo, dove):
+    risultato, n = re.subn(schema, nuovo, testo, flags=re.S)
+    if n != 1:
+        sys.exit(f"{dove}: {schema!r} trovato {n} volte invece di 1; il tag è cambiato, aggiorna apply-branding.py")
+    return risultato
+
+
+def install_modes_win(git, v, risultato):
+    """Identità di Lithen su Windows: install mode, percorsi, registro, installer.
+
+    Profilo in %LOCALAPPDATA%\\CARTELLA_PROFILO\\User Data (Static:
+    CARTELLA_PROFILO-Development), senza la cartella dell'azienda; nomi, ProgID,
+    schema di avvio e GUID propri, così Lithen convive con Brave e Brave Origin.
+    Restano di Brave: la chiave delle policy (come /etc/brave su Linux), l'IID
+    dell'elevator del modo di sviluppo (deve corrispondere all'IDL) e i modi della
+    build non Origin, che il fork non compila."""
+    nome, cartella = v["NOME"], v["CARTELLA_PROFILO"]
+    if not re.fullmatch(r"[A-Za-z0-9-]+", cartella):
+        sys.exit("branding.env: su Windows CARTELLA_PROFILO deve avere solo lettere, cifre e trattini")
+    base_id = re.sub(r"[^A-Za-z0-9]", "", nome)
+    schema_avvio = v["NOME_PACCHETTO"]
+    aggiornamento = f"{cartella}Update"
+
+    percorso = "chromium_src/chrome/install_static/chromium_install_modes.h"
+    testo = risultato.get(percorso, git.originale(percorso)).decode("utf-8")
+    testo = sostituisci_uno(testo, r'kCompanyPathName\[\] = L"BraveSoftware";',
+                            'kCompanyPathName[] = L"";', percorso)
+    testo = sostituisci_uno(testo, r'kProductPathName\[\] = L"Brave-Origin";',
+                            f'kProductPathName[] = L"{cartella}";', percorso)
+    testo = sostituisci_uno(testo, r'kProductPathName\[\] = L"Brave-Browser-Development";',
+                            f'kProductPathName[] = L"{cartella}-Development";', percorso)
+
+    inizio_origin = testo.index("#if BUILDFLAG(IS_BRAVE_ORIGIN_BRANDED)\n// Brave Origin uses separate identifiers")
+    fine_origin = testo.index("#else   // !BUILDFLAG(IS_BRAVE_ORIGIN_BRANDED)", inizio_origin)
+    inizio_sviluppo = testo.index("#define CHROMIUM_INDEX DEVELOPER_INDEX")
+    guid_app = {}  # vecchio GUID dell'app -> nuovo, per il mini_installer
+
+    def rinomina(blocco_m):
+        blocco = blocco_m.group(0)
+        canale = re.search(r"\.index =\s*(\w+_INDEX)", blocco).group(1)
+        suffisso, lettera, schema_suffisso = CANALI_WIN[canale]
+        nome_canale = nome + suffisso
+        id_canale = base_id + suffisso.strip()
+        prefisso = (base_id[:6] + lettera)
+        dove = f"{percorso} ({canale})"
+        b = blocco
+        if canale != "DEVELOPER_INDEX":
+            vecchio = re.search(r'\.app_guid =\s*L"(\{[0-9A-F-]+\})"', b).group(1)
+            nuovo = guid_registro(guid_win(v, canale, "app"))
+            guid_app[vecchio] = nuovo
+            b = sostituisci_uno(b, r'(\.app_guid =\s*)L"\{[0-9A-F-]+\}"', rf'\g<1>L"{nuovo}"', dove)
+            # Come Brave: per i canali ufficiali Active Setup usa il GUID dell'app.
+            b = sostituisci_uno(b, r'(\.active_setup_guid =\s*)L"\{[0-9A-F-]+\}"', rf'\g<1>L"{nuovo}"', dove)
+            b = sostituisci_uno(b, r"(\.elevator_clsid = )\{0x[^{}]*\{[^{}]*\}\}",
+                                rf"\g<1>{guid_struttura(guid_win(v, canale, 'elevator-clsid'))}", dove)
+            b = sostituisci_uno(b, r"(\.elevator_iid = )\{0x[^{}]*\{[^{}]*\}\}",
+                                rf"\g<1>{guid_struttura(guid_win(v, canale, 'elevator-iid'))}", dove)
+        else:
+            b = sostituisci_uno(b, r'(\.active_setup_guid =\s*)L"\{[0-9A-F-]+\}"',
+                                rf'\g<1>L"{guid_registro(guid_win(v, canale, "active-setup"))}"', dove)
+        b = sostituisci_uno(b, r"(\.toast_activator_clsid = )\{0x[^{}]*\{[^{}]*\}\}",
+                            rf"\g<1>{guid_struttura(guid_win(v, canale, 'toast'))}", dove)
+        b = sostituisci_uno(b, r'(\.base_app_name = )L"[^"]*"', rf'\g<1>L"{nome_canale}"', dove)
+        b = sostituisci_uno(b, r'(\.base_app_id = )L"[^"]*"', rf'\g<1>L"{id_canale}"', dove)
+        b = sostituisci_uno(b, r'(\.browser_prog_id_prefix = )L"[^"]*"', rf'\g<1>L"{prefisso}HTML"', dove)
+        b = sostituisci_uno(b, r'(\.browser_prog_id_description =\s*)L"[^"]*"',
+                            rf'\g<1>L"{nome_canale} HTML Document"', dove)
+        b = sostituisci_uno(b, r'(\.direct_launch_url_scheme = )"[^"]*"',
+                            rf'\g<1>"{schema_avvio}{schema_suffisso}"', dove)
+        b = sostituisci_uno(b, r'(\.pdf_prog_id_prefix = )L"[^"]*"', rf'\g<1>L"{prefisso}PDF"', dove)
+        b = sostituisci_uno(b, r'(\.pdf_prog_id_description =\s*)L"[^"]*"',
+                            rf'\g<1>L"{nome_canale} PDF Document"', dove)
+        sid = 100000000 + guid_win(v, canale, "sandbox-sid").int % 900000000
+        b = sostituisci_uno(b, re.escape(SID_SANDBOX) + r'(\s*L")\d+(-")', rf"{SID_SANDBOX}\g<1>{sid}\g<2>", dove)
+        return b
+
+    blocco = r"\{\n        \.size = sizeof\(InstallConstants\),.*?\n    \},"
+    origin = re.sub(blocco, rinomina, testo[inizio_origin:fine_origin], flags=re.S)
+    sviluppo = re.sub(blocco, rinomina, testo[inizio_sviluppo:], flags=re.S)
+    if len(guid_app) != 4:
+        sys.exit(f"{percorso}: trovati {len(guid_app)} modi di Origin invece di 4; aggiorna apply-branding.py")
+    testo = testo[:inizio_origin] + origin + testo[fine_origin:inizio_sviluppo] + sviluppo
+    risultato[percorso] = testo.encode("utf-8")
+
+    appid = "chromium_src/chrome/installer/mini_installer/chrome_appid.cc"
+    sostituzioni_esatte(git, risultato, {
+        appid: [(f'L"{vecchio}"', f'L"{nuovo}"') for vecchio, nuovo in guid_app.items()]})
+
+    # Chiavi di registro dell'aggiornamento e dell'installer: senza updater il fork
+    # non le usa per aggiornarsi, ma l'installer le scrive (versione, disinstallazione).
+    reg_brave, reg_fork = r"Software\\BraveSoftware\\Update", rf"Software\\{aggiornamento}"
+    sostituzioni_esatte(git, risultato, {
+        "chromium_src/chrome/installer/mini_installer/mini_installer_constants.cc": [
+            (reg_brave, reg_fork),
+            (r'L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Brave";',
+             rf'L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{cartella}";'),
+            (r'L"Software\\Brave-Browser-Development"', rf'L"Software\\{cartella}-Development"')],
+        "chromium_src/chrome/install_static/install_modes.cc": [(reg_brave, reg_fork)],
+        "chromium_src/chrome/installer/util/google_update_constants.cc": [
+            (reg_brave, reg_fork), ('L"BraveUpdateSetup.exe"', f'L"{aggiornamento}Setup.exe"')],
+        "chromium_src/chrome/installer/gcapi/google_update_util.cc": [(reg_brave, reg_fork)],
+        "chromium_src/chrome/installer/launcher_support/chrome_launcher_support.cc": [(reg_brave, reg_fork)],
+        "chromium_src/chrome/installer/mini_installer/configuration.cc": [
+            ('L"BraveSoftwareUpdateIsMachine"', f'L"{aggiornamento}IsMachine"')],
+        "chromium_src/chrome/installer/util/util_constants.h": [
+            ('"BraveSoftwareUpdateIsMachine"', f'"{aggiornamento}IsMachine"')],
+        "chromium_src/chrome/installer/mini_installer/mini_installer.cc": [
+            (r'L"Software\\BraveSoftware\\Promo"', rf'L"Software\\{cartella}\\Promo"')],
+        # ProgID dei file PDF e SVG aperti con il browser (Software\Classes).
+        "installer/util/brave_shell_util.cc": [
+            (f'L"Brave{suffisso}File"', f'L"{cartella}{suffisso}File"')
+            for suffisso in ("", "B", "D", "SS")],
+    })
+
+
+# Patch del fork che porta il nome dell'eseguibile nei file di Chromium già
+# modificati da Brave (brave/patches/), che apply-branding.py non tocca.
+PATCH_ESEGUIBILE = os.path.join(ROOT, "patches", "chromium", "0034-eseguibile-lithen.patch")
+PATCH_ESTENSIONI = os.path.join(ROOT, "patches", "chromium", "0035-estensioni-dal-registro-di-lithen.patch")
+
+
+def eseguibile_e_policy_win(git, v, risultato):
+    """Nome dell'eseguibile (brave.exe -> NOME.exe) e chiave delle policy.
+
+    L'eseguibile non può essere più lungo di chrome.exe: nei processi in sandbox
+    Brave sostituisce il nome con chrome.exe nello stesso spazio (static_assert).
+    Le policy si leggono da HKLM/HKCU\\SOFTWARE\\Policies\\CARTELLA_PROFILO."""
+    cartella = v["CARTELLA_PROFILO"]
+    base = re.sub(r"[^A-Za-z0-9]", "", v["NOME"]).lower()
+    exe = f"{base}.exe"
+    if len(exe) > len("chrome.exe"):
+        sys.exit(f"branding.env: l'eseguibile {exe} è più lungo di chrome.exe; accorcia NOME")
+    patch = open(PATCH_ESEGUIBILE, encoding="utf-8").read()
+    if f'"{exe}"' not in patch or f"\n+{exe}: " not in patch:
+        sys.exit(f"{PATCH_ESEGUIBILE}: non usa {exe}; rigenerala con il nome di branding.env")
+    # Estensioni registrate da altri programmi: chiave propria (patch chromium/0035).
+    chiave = f'L"Software\\\\{cartella}\\\\Extensions"'
+    if chiave not in open(PATCH_ESTENSIONI, encoding="utf-8").read():
+        sys.exit(f"{PATCH_ESTENSIONI}: non usa {chiave}; rigenerala con CARTELLA_PROFILO di branding.env")
+    sostituzioni_esatte(git, risultato, {
+        "build/win/BUILD.gn": [('"$root_out_dir/brave.exe"', f'"$root_out_dir/{exe}"'),
+                               ('"$root_out_dir/brave.exe.pdb"', f'"$root_out_dir/{exe}.pdb"')],
+        "BUILD.gn": [('"$root_out_dir/brave.exe"', f'"$root_out_dir/{exe}"'),
+                     ('"$root_out_dir/presigned_binaries/brave.exe"', f'"$root_out_dir/presigned_binaries/{exe}"')],
+        "browser/widevine/BUILD.gn": [
+            ('"$root_out_dir/presigned_binaries/brave.exe"', f'"$root_out_dir/presigned_binaries/{exe}"'),
+            ('"$root_out_dir/brave.exe.sig"', f'"$root_out_dir/{exe}.sig"')],
+        "build/config.gni": [('  brave_exe = "$brave_exe.exe"', f'  brave_exe = "{exe}"')],
+        "app/brave_exe.ver": [("INTERNAL_NAME=brave_exe", f"INTERNAL_NAME={base}_exe"),
+                              ("ORIGINAL_FILENAME=brave.exe", f"ORIGINAL_FILENAME={exe}")],
+        "chromium_src/chrome/common/chrome_constants.cc": [('FPL("brave.exe")', f'FPL("{exe}")')],
+        "chromium_src/chrome/installer/util/util_constants.h": [
+            ('kChromeExe[] = L"brave.exe"', f'kChromeExe[] = L"{exe}"')],
+        "chromium_src/chrome/installer/launcher_support/chrome_launcher_support.cc": [
+            ('kChromeExe[] = L"brave.exe"', f'kChromeExe[] = L"{exe}"')],
+        "chromium_src/chrome/tools/build/win/create_installer_archive.py": [("'brave.exe'", f"'{exe}'")],
+        "sandbox/win/src/module_file_name_interception.cc": [
+            ('kBrave = "brave.exe";', f'kBrave = "{exe}";'), ('kBrave = L"brave.exe";', f'kBrave = L"{exe}";')],
+        # Testo della voce in brave://flags.
+        "browser/about_flags.cc": [("executable's name from brave.exe to ", f"executable's name from {exe} to ")],
+        "chromium_src/sandbox/policy/features.h": [("name from brave.exe to", f"name from {exe} to")],
+        # Policy: la chiave generica e quella della cartella dei dati (letta prima
+        # del resto, da install_static), che Brave ricava dal nome del prodotto.
+        "chromium_src/components/policy/tools/generate_policy_source.py": [
+            (r"'SOFTWARE\\\\Policies\\\\BraveSoftware\\\\Brave'", rf"'SOFTWARE\\\\Policies\\\\{cartella}'")],
+        "chromium_src/chrome/install_static/user_data_dir.cc": [
+            ('path->append(L"Brave");', f'path->append(L"{cartella}");')],
+        "chromium_src/components/policy/tools/template_writers/writer_configuration.py": [
+            (r"'Software\\Policies\\BraveSoftware\\Brave'", rf"'Software\\Policies\\{cartella}'"),
+            (r"'Software\\Policies\\BraveSoftware\\Brave\\Recommended'",
+             rf"'Software\\Policies\\{cartella}\\Recommended'")],
+    })
+
+
+def svg_documento(logo):
+    """Icona dei file associati (.html, .pdf): foglio con l'angolo piegato e il logo."""
+    interno = re.sub(r"^.*?<svg[^>]*>|</svg>\s*$", "", logo, flags=re.S)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">'
+            '<path d="M48 12h112l52 52v180H48z" fill="#ffffff" stroke="#9aa5ab" stroke-width="6" '
+            'stroke-linejoin="round"/>'
+            '<path d="M160 12v52h52" fill="#e3e8eb" stroke="#9aa5ab" stroke-width="6" stroke-linejoin="round"/>'
+            f'<svg x="68" y="92" width="120" height="120" viewBox="0 0 1024 1024">{interno}</svg></svg>')
+
+
+def icone_win(git, risultato):
+    """Icone .ico di Windows (eseguibile, scorciatoie, file associati) dal logo,
+    nelle stesse dimensioni degli originali. Restano la griglia generica
+    (app_list) e gli occhiali della navigazione privata (incognito)."""
+    logo = open(os.path.join(BRANDING, "logo.svg"), encoding="utf-8").read()
+    for tema in ("brave_origin", "brave"):
+        for nome_file, svg in (
+                [(f, logo) for f in ("brave.ico", "brave_beta.ico", "brave_canary.ico", "brave_dev.ico",
+                                     "brave_development.ico", "placeholder.ico")] +
+                [(f, svg_documento(logo)) for f in ("brave_file.ico", "brave_file_beta.ico",
+                                                    "brave_file_dev.ico", "brave_file_nightly.ico")]):
+            percorso = f"app/theme/{tema}/win/{nome_file}"
+            misure = subprocess.run(["magick", "identify", "-format", "%w ", "ico:-"],
+                                    input=git.originale(percorso), capture_output=True, check=True)
+            lati = sorted({int(x) for x in misure.stdout.split()})
+            with tempfile.TemporaryDirectory() as d:
+                png = []
+                for lato in lati:
+                    png.append(os.path.join(d, f"{lato}.png"))
+                    with open(png[-1], "wb") as f:
+                        f.write(rendi(svg, lato, lato))
+                uscita = os.path.join(d, "icona.ico")
+                subprocess.run(["magick", *png, uscita], check=True)
+                risultato[percorso] = open(uscita, "rb").read()
 
 
 def main(argv):
@@ -526,6 +787,9 @@ def main(argv):
     icone(git, v["NOME"], risultato)
     sfondo(git, risultato)
     nomi_tecnici(git, v, risultato)
+    install_modes_win(git, v, risultato)
+    eseguibile_e_policy_win(git, v, risultato)
+    icone_win(git, risultato)
 
     scritti = 0
     for percorso, nuovo in sorted(risultato.items()):

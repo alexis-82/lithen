@@ -1,0 +1,855 @@
+diff --git a/browser/brave_browser_main_parts.cc b/browser/brave_browser_main_parts.cc
+index 4314e0e80..8ade1f44a 100644
+--- a/browser/brave_browser_main_parts.cc
++++ b/browser/brave_browser_main_parts.cc
+@@ -61,6 +61,9 @@
+ #include "brave/browser/infobars/brave_confirm_p3a_infobar_delegate.h"
+ #include "brave/browser/infobars/brave_sync_account_deleted_infobar_delegate.h"
+ #include "brave/browser/infobars/sync_cannot_run_infobar_delegate.h"
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "brave/browser/lithen_update/lithen_update.h"
++#endif
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -165,6 +168,10 @@ void ChromeBrowserMainParts::PostBrowserStart() {
+       }
+     }
+   }
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  // Fork: avviso di nuova release.
++  lithen_update::Start(g_browser_process->local_state());
++#endif
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(DEPRECATE_IPFS)
+@@ -177,6 +184,9 @@ void ChromeBrowserMainParts::PostBrowserStart() {
+ }
+ 
+ void ChromeBrowserMainParts::PreShutdown() {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  lithen_update::Stop();
++#endif
+   content::BraveClearBrowsingData::ClearOnExit();
+   ChromeBrowserMainParts_ChromiumImpl::PreShutdown();
+ }
+diff --git a/browser/brave_local_state_prefs.cc b/browser/brave_local_state_prefs.cc
+index fc42e00c3..194aea6b8 100644
+--- a/browser/brave_local_state_prefs.cc
++++ b/browser/brave_local_state_prefs.cc
+@@ -56,6 +56,10 @@
+ #include "brave/browser/brave_stats/brave_stats_updater.h"
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "brave/browser/lithen_update/lithen_update.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_PLAYLIST)
+ #include "brave/browser/playlist/playlist_service_factory.h"
+ #endif
+@@ -183,6 +187,10 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
+   brave_stats::RegisterLocalStatePrefs(registry);
+ #endif
+   brave_origin::RegisterLocalStatePrefs(registry);
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  // Fork: avviso di nuova release.
++  lithen_update::RegisterLocalStatePrefs(registry);
++#endif
+ #if BUILDFLAG(ENABLE_LOCAL_AI)
+   local_ai::prefs::RegisterLocalStatePrefs(registry);
+ #endif
+diff --git a/browser/extensions/api/settings_private/brave_prefs_util.cc b/browser/extensions/api/settings_private/brave_prefs_util.cc
+index 83d5ecc9f..2b9c96263 100644
+--- a/browser/extensions/api/settings_private/brave_prefs_util.cc
++++ b/browser/extensions/api/settings_private/brave_prefs_util.cc
+@@ -124,6 +124,12 @@ const PrefsUtil::TypedPrefMap& BravePrefsUtil::GetAllowlistedKeys() {
+   const auto chromium_prefs = PrefsUtil::GetAllowlistedKeys();
+   s_brave_allowlist->insert(chromium_prefs.begin(), chromium_prefs.end());
+   // Add Brave values to the allowlist
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  // Fork: interruttore dell'avviso di nuova release (pref di local state,
++  // lithen_update::kEnabledPref; scritta qui per non dipendere da chrome/browser).
++  (*s_brave_allowlist)["lithen.update_check.enabled"] =
++      settings_api::PrefType::kBoolean;
++#endif
+   // import data
+   (*s_brave_allowlist)[kImportDialogExtensions] =
+       settings_api::PrefType::kBoolean;
+diff --git a/browser/lithen_update/BUILD.gn b/browser/lithen_update/BUILD.gn
+new file mode 100644
+index 000000000..f9865b825
+--- /dev/null
++++ b/browser/lithen_update/BUILD.gn
+@@ -0,0 +1,16 @@
++# Fork: avviso di nuova release (Task 34b). Il codice è in brave_chrome_browser_sources
++# (browser/sources.gni); qui solo la revisione del fork, in un target a sé perché
++# cambia a ogni ripubblicazione e non deve far ricompilare chrome/browser.
++
++declare_args() {
++  # LITHEN_REVISION di config/version.env, passata da scripts/build.sh.
++  lithen_revision = 0
++}
++
++source_set("revision") {
++  sources = [
++    "revision.cc",
++    "revision.h",
++  ]
++  defines = [ "LITHEN_REVISION=$lithen_revision" ]
++}
+diff --git a/browser/lithen_update/lithen_update.cc b/browser/lithen_update/lithen_update.cc
+new file mode 100644
+index 000000000..21cb1f2f4
+--- /dev/null
++++ b/browser/lithen_update/lithen_update.cc
+@@ -0,0 +1,557 @@
++// Fork: avviso di nuova release (Task 34b). Vedi lithen_update.h.
++
++#include "brave/browser/lithen_update/lithen_update.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <memory>
++#include <utility>
++
++#include "base/check.h"
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/json/json_reader.h"
++#include "base/logging.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/timer/timer.h"
++#include "base/version.h"
++#include "build/build_config.h"
++#include "brave/browser/lithen_update/revision.h"
++#include "brave/components/version_info/version_info.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/infobars/confirm_infobar_creator.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/infobars/content/content_infobar_manager.h"
++#include "components/infobars/core/confirm_infobar_delegate.h"
++#include "components/infobars/core/infobar.h"
++#include "components/prefs/pref_registry_simple.h"
++#include "components/prefs/pref_service.h"
++#include "net/base/load_flags.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "third_party/boringssl/src/include/openssl/curve25519.h"
++#include "ui/views/vector_icons.h"
++#include "url/gurl.h"
++#include "url/url_constants.h"
++
++#if BUILDFLAG(IS_WIN)
++#include <array>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "base/files/file.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/process/launch.h"
++#include "base/task/thread_pool.h"
++#include "crypto/hash.h"
++#endif
++
++namespace lithen_update {
++
++namespace {
++
++constexpr char kManifestUrl[] = "https://www.lithen.it/update/update.json";
++constexpr char kHowToUpdateUrl[] = "https://www.lithen.it/installa";
++// Solo per le prove: manifesto da un altro indirizzo (la firma resta obbligatoria).
++// L'installer di Windows deve comunque stare su lithen.it.
++constexpr char kUrlSwitch[] = "lithen-update-url";
++
++// packaging/chiave-update-ed25519.pub, 32 byte grezzi (docs/chiave-gpg.md).
++constexpr uint8_t kPublicKey[ED25519_PUBLIC_KEY_LEN] = {
++    0x30, 0xdc, 0x8d, 0x9c, 0xc2, 0x2d, 0x02, 0x64,
++    0xf8, 0x9d, 0xfc, 0x7e, 0x4b, 0x0b, 0xd3, 0x4e,
++    0x06, 0x2b, 0x75, 0xfe, 0x06, 0x34, 0x6a, 0xd9,
++    0x47, 0x64, 0x4e, 0x47, 0xb3, 0x16, 0x23, 0x71};
++
++constexpr base::TimeDelta kStartupDelay = base::Minutes(1);
++constexpr base::TimeDelta kTimerPeriod = base::Hours(1);
++constexpr base::TimeDelta kCheckInterval = base::Days(1);
++constexpr size_t kMaxManifestSize = 16 * 1024;
++
++#if BUILDFLAG(IS_WIN)
++constexpr char kPlatformKey[] = "windows";
++// Limite di sicurezza: l'installer pesa circa 150 MB.
++constexpr double kMaxInstallerSize = 1024.0 * 1024 * 1024;
++
++bool IsLithenUrl(const GURL& url) {
++  return url.is_valid() && url.SchemeIs(url::kHttpsScheme) &&
++         (url.host() == "www.lithen.it" || url.host() == "lithen.it") &&
++         url.EffectiveIntPort() == 443 && !url.has_username() &&
++         !url.has_password();
++}
++
++bool IsSha256Hex(const std::string& value) {
++  return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
++           return base::IsAsciiDigit(c) || (c >= 'a' && c <= 'f');
++         });
++}
++// Con --lithen-update-url (solo prove) l'installer può venire anche da
++// 127.0.0.1: il manifesto che lo indica resta firmato con la chiave vera.
++bool IsAllowedInstallerUrl(const GURL& url) {
++  if (IsLithenUrl(url)) {
++    return true;
++  }
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(kUrlSwitch) &&
++         url.is_valid() && url.SchemeIsHTTPOrHTTPS() &&
++         url.host() == "127.0.0.1";
++}
++#else
++constexpr char kPlatformKey[] = "linux";
++#endif
++
++constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
++    net::DefineNetworkTrafficAnnotation("lithen_update_check", R"(
++      semantics {
++        sender: "Lithen update check"
++        description:
++          "Downloads the signed release manifest from lithen.it to tell the "
++          "user that a newer version is available. On Windows, when the user "
++          "clicks Update, downloads the installer listed in the manifest."
++        trigger:
++          "At most once a day, while the browser is running; the installer "
++          "only after the user clicks Update."
++        data: "None. No cookies or identifiers are sent."
++        destination: OTHER
++        destination_other: "www.lithen.it"
++      }
++      policy {
++        cookies_allowed: NO
++        setting: "Settings > System > notify about new versions."
++      })");
++
++bool IsItalian() {
++  return base::StartsWith(g_browser_process->GetApplicationLocale(), "it");
++}
++
++class UpdateInfoBarDelegate : public ConfirmInfoBarDelegate {
++ public:
++  explicit UpdateInfoBarDelegate(std::string version,
++                                 base::OnceClosure on_update = {})
++      : version_(std::move(version)), on_update_(std::move(on_update)) {}
++  ~UpdateInfoBarDelegate() override = default;
++
++  // Identificatore riusato: l'avviso di sistema obsoleto di Chromium non compare
++  // su Linux né su Windows 10 e 11, e aggiungerne uno nuovo vorrebbe dire
++  // toccare un file già modificato da Brave.
++  InfoBarIdentifier GetIdentifier() const override {
++    return OBSOLETE_SYSTEM_INFOBAR_DELEGATE;
++  }
++  const gfx::VectorIcon& GetVectorIcon() const override {
++    return views::kInfoOldIcon;
++  }
++  bool ShouldExpire(const NavigationDetails& details) const override {
++    return false;
++  }
++  std::u16string GetMessageText() const override {
++    const std::u16string version = base::UTF8ToUTF16(version_);
++#if BUILDFLAG(IS_WIN)
++    return IsItalian()
++               ? base::StrCat({u"È disponibile Lithen ", version, u"."})
++               : base::StrCat({u"Lithen ", version, u" is available."});
++#else
++    return IsItalian()
++               ? base::StrCat({u"È disponibile Lithen ", version,
++                               u": aggiornalo dal gestore di sistema."})
++               : base::StrCat({u"Lithen ", version,
++                               u" is available: update it from your system's "
++                               u"package manager."});
++#endif
++  }
++#if BUILDFLAG(IS_WIN)
++  int GetButtons() const override { return BUTTON_OK; }
++  std::u16string GetButtonLabel(InfoBarButton button) const override {
++    return IsItalian() ? u"Aggiorna" : u"Update";
++  }
++  bool Accept() override {
++    if (on_update_) {
++      std::move(on_update_).Run();
++    }
++    return true;
++  }
++#else
++  int GetButtons() const override { return BUTTON_NONE; }
++#endif
++  std::u16string GetLinkText() const override {
++    return IsItalian() ? u"Come aggiornare" : u"How to update";
++  }
++  GURL GetLinkURL() const override { return GURL(kHowToUpdateUrl); }
++
++ private:
++  const std::string version_;
++  base::OnceClosure on_update_;
++};
++
++// Nella scheda attiva dell'ultima finestra usata. Falso se non ci sono finestre.
++bool AddToActiveTab(std::unique_ptr<ConfirmInfoBarDelegate> delegate) {
++  BrowserWindowInterface* browser =
++      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
++  if (!browser) {
++    return false;
++  }
++  content::WebContents* contents =
++      browser->GetTabStripModel()->GetActiveWebContents();
++  auto* manager =
++      contents ? infobars::ContentInfoBarManager::FromWebContents(contents)
++               : nullptr;
++  if (!manager) {
++    return false;
++  }
++  manager->AddInfoBar(CreateConfirmInfoBar(std::move(delegate)));
++  return true;
++}
++
++#if BUILDFLAG(IS_WIN)
++// Esito del download e dell'avvio dell'installer, senza pulsanti.
++class StatusInfoBarDelegate : public ConfirmInfoBarDelegate {
++ public:
++  explicit StatusInfoBarDelegate(std::u16string text) : text_(std::move(text)) {}
++  ~StatusInfoBarDelegate() override = default;
++
++  InfoBarIdentifier GetIdentifier() const override {
++    return OBSOLETE_SYSTEM_INFOBAR_DELEGATE;
++  }
++  const gfx::VectorIcon& GetVectorIcon() const override {
++    return views::kInfoOldIcon;
++  }
++  bool ShouldExpire(const NavigationDetails& details) const override {
++    return false;
++  }
++  std::u16string GetMessageText() const override { return text_; }
++  int GetButtons() const override { return BUTTON_NONE; }
++
++ private:
++  const std::u16string text_;
++};
++
++void ShowStatus(std::u16string italian, std::u16string english) {
++  AddToActiveTab(std::make_unique<StatusInfoBarDelegate>(
++      IsItalian() ? std::move(italian) : std::move(english)));
++}
++
++enum class InstallResult { kStarted, kInvalid, kFailed };
++
++// Su un thread che può bloccare. L'installer viene spostato in una cartella
++// temporanea nuova, verificato con il file aperto senza condivisione in
++// scrittura (nessuno può cambiarlo tra verifica e avvio) e avviato. Se non
++// corrisponde al manifesto viene cancellato.
++InstallResult VerifyAndLaunch(const base::FilePath& downloaded,
++                              const Release& release) {
++  base::FilePath dir;
++  if (!base::CreateNewTempDirectory(FILE_PATH_LITERAL("lithen-update"), &dir)) {
++    base::DeleteFile(downloaded);
++    return InstallResult::kFailed;
++  }
++  const base::FilePath installer =
++      dir.AppendASCII(base::StrCat({"lithen-", release.version, "-setup.exe"}));
++  if (!base::Move(downloaded, installer)) {
++    base::DeleteFile(downloaded);
++    base::DeletePathRecursively(dir);
++    return InstallResult::kFailed;
++  }
++  bool valid = false;
++  {
++    base::File file(installer, base::File::FLAG_OPEN | base::File::FLAG_READ |
++                                   base::File::FLAG_WIN_EXCLUSIVE_WRITE);
++    if (file.IsValid() && file.GetLength() == release.installer_size) {
++      crypto::hash::Hasher hasher(crypto::hash::kSha256);
++      std::vector<uint8_t> buffer(1 << 20);
++      bool read_ok = true;
++      while (true) {
++        const std::optional<size_t> read = file.ReadAtCurrentPos(buffer);
++        if (!read) {
++          read_ok = false;
++          break;
++        }
++        if (*read == 0) {
++          break;
++        }
++        hasher.Update(base::span(buffer).first(*read));
++      }
++      std::array<uint8_t, crypto::hash::kSha256Size> digest;
++      hasher.Finish(digest);
++      valid = read_ok && base::HexEncodeLower(digest) == release.installer_sha256;
++    }
++    if (valid) {
++      const base::Process process =
++          base::LaunchProcess(base::CommandLine(installer), base::LaunchOptions());
++      return process.IsValid() ? InstallResult::kStarted
++                               : InstallResult::kFailed;
++    }
++  }
++  base::DeletePathRecursively(dir);
++  return InstallResult::kInvalid;
++}
++
++void OnInstallResult(InstallResult result) {
++  switch (result) {
++    case InstallResult::kStarted:
++      LOG(INFO) << "Lithen update: installer started";
++      ShowStatus(u"Installazione dell'aggiornamento avviata: la nuova versione "
++                 u"sarà attiva al prossimo avvio di Lithen.",
++                 u"The update is being installed: the new version will be "
++                 u"active the next time Lithen starts.");
++      break;
++    case InstallResult::kInvalid:
++      LOG(WARNING) << "Lithen update: installer does not match the manifest, "
++                      "deleted";
++      ShowStatus(u"L'aggiornamento scaricato non corrisponde a quello "
++                 u"annunciato ed è stato eliminato: non è stato installato "
++                 u"nulla.",
++                 u"The downloaded update does not match the announced one and "
++                 u"was deleted: nothing was installed.");
++      break;
++    case InstallResult::kFailed:
++      LOG(WARNING) << "Lithen update: installer could not be started";
++      ShowStatus(u"Non è stato possibile avviare l'aggiornamento. Riprova più "
++                 u"tardi.",
++                 u"The update could not be started. Please try again later.");
++      break;
++  }
++}
++#endif  // BUILDFLAG(IS_WIN)
++
++class Checker {
++ public:
++  explicit Checker(PrefService* local_state) : local_state_(local_state) {}
++
++  void Start() {
++    startup_timer_.Start(FROM_HERE, kStartupDelay,
++                         base::BindOnce(&Checker::MaybeCheck,
++                                        base::Unretained(this)));
++    periodic_timer_.Start(FROM_HERE, kTimerPeriod,
++                          base::BindRepeating(&Checker::MaybeCheck,
++                                              base::Unretained(this)));
++  }
++
++ private:
++  void MaybeCheck() {
++    if (loader_ || !local_state_->GetBoolean(kEnabledPref)) {
++      return;
++    }
++    const base::Time now = base::Time::Now();
++    const base::Time last = local_state_->GetTime(kLastCheckPref);
++    // Un orologio tornato indietro non deve bloccare i controlli.
++    if (!last.is_null() && last <= now && now - last < kCheckInterval) {
++      return;
++    }
++    // Si conta il tentativo, non il successo: al massimo una richiesta al
++    // giorno anche con il server irraggiungibile.
++    local_state_->SetTime(kLastCheckPref, now);
++
++    GURL url(kManifestUrl);
++    const auto* command_line = base::CommandLine::ForCurrentProcess();
++    if (command_line->HasSwitch(kUrlSwitch)) {
++      url = GURL(command_line->GetSwitchValueASCII(kUrlSwitch));
++    }
++    manifest_url_ = url;
++    Download(url, base::BindOnce(&Checker::OnManifest, base::Unretained(this)));
++  }
++
++  void Download(const GURL& url,
++                network::SimpleURLLoader::BodyAsStringCallback callback) {
++    auto request = std::make_unique<network::ResourceRequest>();
++    request->url = url;
++    request->method = "GET";
++    request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++    request->load_flags = net::LOAD_DISABLE_CACHE | net::LOAD_DO_NOT_SAVE_COOKIES;
++    loader_ = network::SimpleURLLoader::Create(std::move(request),
++                                               kTrafficAnnotation);
++    loader_->DownloadToString(g_browser_process->shared_url_loader_factory().get(),
++                              std::move(callback), kMaxManifestSize);
++  }
++
++  void OnManifest(std::optional<std::string> body) {
++    loader_.reset();
++    if (!body) {
++      return;
++    }
++    manifest_ = std::move(*body);
++    Download(GURL(manifest_url_.spec() + ".sig"),
++             base::BindOnce(&Checker::OnSignature, base::Unretained(this)));
++  }
++
++  void OnSignature(std::optional<std::string> signature) {
++    loader_.reset();
++    const std::string manifest = std::move(manifest_);
++    if (!signature || !local_state_->GetBoolean(kEnabledPref)) {
++      return;
++    }
++    const std::optional<Release> release = NewerVersion(
++        manifest, *signature, base::Time::Now(),
++        base::Version(version_info::GetBraveVersionWithoutChromiumMajorVersion()),
++        GetRevision());
++    if (!release || local_state_->GetString(kNotifiedPref) == release->version) {
++      return;
++    }
++    if (ShowInfoBar(*release)) {
++      local_state_->SetString(kNotifiedPref, release->version);
++      LOG(INFO) << "Lithen update: " << release->version << " available";
++    }
++  }
++
++  // Senza finestre si riprova al prossimo controllo, senza segnare la versione
++  // come annunciata.
++  bool ShowInfoBar(const Release& release) {
++#if BUILDFLAG(IS_WIN)
++    return AddToActiveTab(std::make_unique<UpdateInfoBarDelegate>(
++        release.version,
++        base::BindOnce(&Checker::DownloadInstaller,
++                       weak_factory_.GetWeakPtr(), release)));
++#else
++    return AddToActiveTab(
++        std::make_unique<UpdateInfoBarDelegate>(release.version));
++#endif
++  }
++
++#if BUILDFLAG(IS_WIN)
++  // Solo dopo il clic su "Aggiorna". Il download si ferma oltre la dimensione
++  // annunciata; la verifica vera è in VerifyAndLaunch.
++  void DownloadInstaller(Release release) {
++    if (installer_loader_) {
++      return;
++    }
++    ShowStatus(u"Download dell'aggiornamento in corso...",
++               u"Downloading the update...");
++    auto request = std::make_unique<network::ResourceRequest>();
++    request->url = release.installer_url;
++    request->method = "GET";
++    request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++    request->load_flags = net::LOAD_DISABLE_CACHE | net::LOAD_DO_NOT_SAVE_COOKIES;
++    installer_loader_ = network::SimpleURLLoader::Create(std::move(request),
++                                                         kTrafficAnnotation);
++    const int64_t max_size = release.installer_size + 1;
++    installer_loader_->DownloadToTempFile(
++        g_browser_process->shared_url_loader_factory().get(),
++        base::BindOnce(&Checker::OnInstaller, weak_factory_.GetWeakPtr(),
++                       std::move(release)),
++        max_size);
++  }
++
++  void OnInstaller(Release release, base::FilePath file) {
++    installer_loader_.reset();
++    if (file.empty()) {
++      LOG(WARNING) << "Lithen update: installer download failed";
++      ShowStatus(u"Download dell'aggiornamento non riuscito. Riprova più tardi.",
++                 u"The update could not be downloaded. Please try again later.");
++      return;
++    }
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++        base::BindOnce(&VerifyAndLaunch, std::move(file), std::move(release)),
++        base::BindOnce(&OnInstallResult));
++  }
++#endif
++
++  const raw_ptr<PrefService> local_state_;
++  base::OneShotTimer startup_timer_;
++  base::RepeatingTimer periodic_timer_;
++  std::unique_ptr<network::SimpleURLLoader> loader_;
++  GURL manifest_url_;
++  std::string manifest_;
++#if BUILDFLAG(IS_WIN)
++  std::unique_ptr<network::SimpleURLLoader> installer_loader_;
++#endif
++  base::WeakPtrFactory<Checker> weak_factory_{this};
++};
++
++// Distrutto in Stop(), prima del Local State a cui punta.
++std::unique_ptr<Checker>& GetChecker() {
++  static base::NoDestructor<std::unique_ptr<Checker>> checker;
++  return *checker;
++}
++
++}  // namespace
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
++  registry->RegisterBooleanPref(kEnabledPref, true);
++  registry->RegisterTimePref(kLastCheckPref, base::Time());
++  registry->RegisterStringPref(kNotifiedPref, std::string());
++}
++
++void Start(PrefService* local_state) {
++  CHECK(!GetChecker());
++  GetChecker() = std::make_unique<Checker>(local_state);
++  GetChecker()->Start();
++}
++
++void Stop() {
++  GetChecker().reset();
++}
++
++std::optional<Release> NewerVersion(std::string_view manifest,
++                                    std::string_view signature,
++                                    base::Time now,
++                                    const base::Version& own_brave,
++                                    int own_revision) {
++  // Prima la firma, sui byte esatti: niente viene letto da un file non firmato.
++  if (signature.size() != ED25519_SIGNATURE_LEN ||
++      ED25519_verify(reinterpret_cast<const uint8_t*>(manifest.data()),
++                     manifest.size(),
++                     reinterpret_cast<const uint8_t*>(signature.data()),
++                     kPublicKey) != 1) {
++    LOG(WARNING) << "Lithen update: invalid manifest signature";
++    return std::nullopt;
++  }
++  const std::optional<base::DictValue> dict =
++      base::JSONReader::ReadDict(manifest, base::JSON_PARSE_RFC);
++  if (!dict || dict->FindInt("format") != 1) {
++    return std::nullopt;
++  }
++  // Un manifesto vecchio servito da un server compromesso non vale per sempre.
++  const std::optional<double> expires = dict->FindDouble("expires");
++  if (!expires || base::Time::FromSecondsSinceUnixEpoch(*expires) <= now) {
++    return std::nullopt;
++  }
++  const base::DictValue* platform = dict->FindDict(kPlatformKey);
++  if (!platform) {
++    return std::nullopt;
++  }
++  const std::string* brave = platform->FindString("brave");
++  const std::optional<int> revision = platform->FindInt("revision");
++  if (!brave || !revision || *revision < 1 || !own_brave.IsValid()) {
++    return std::nullopt;
++  }
++  const base::Version version(*brave);
++  if (!version.IsValid()) {
++    return std::nullopt;
++  }
++  const int compare = version.CompareTo(own_brave);
++  if (compare < 0 || (compare == 0 && *revision <= own_revision)) {
++    return std::nullopt;
++  }
++  Release release;
++  release.version = base::StrCat({*brave, "-", base::NumberToString(*revision)});
++#if BUILDFLAG(IS_WIN)
++  // L'installer viene solo da lithen.it in https, con impronta e dimensione:
++  // senza, il manifesto non vale (Task 47 li verifica prima di avviarlo).
++  const std::string* url = platform->FindString("url");
++  const std::string* sha256 = platform->FindString("sha256");
++  const std::optional<double> size = platform->FindDouble("size");
++  if (!url || !sha256 || !size || !IsAllowedInstallerUrl(GURL(*url)) ||
++      !IsSha256Hex(*sha256) || *size < 1 || *size > kMaxInstallerSize ||
++      *size != static_cast<double>(static_cast<int64_t>(*size))) {
++    LOG(WARNING) << "Lithen update: invalid installer in manifest";
++    return std::nullopt;
++  }
++  release.installer_url = GURL(*url);
++  release.installer_sha256 = *sha256;
++  release.installer_size = static_cast<int64_t>(*size);
++#endif
++  return release;
++}
++
++}  // namespace lithen_update
+diff --git a/browser/lithen_update/lithen_update.h b/browser/lithen_update/lithen_update.h
+new file mode 100644
+index 000000000..4b78342dc
+--- /dev/null
++++ b/browser/lithen_update/lithen_update.h
+@@ -0,0 +1,60 @@
++// Fork: avviso di nuova release (Task 34b, Windows dal Task 46). Una volta al
++// giorno il browser scarica il manifesto firmato update.json da lithen.it e, se
++// c'è una versione più recente, mostra una barra informativa: su Linux rimanda
++// al gestore di sistema; su Windows il pulsante "Aggiorna" scarica l'installer
++// descritto nel manifesto, ne verifica dimensione e SHA256 e lo avvia (Task 47).
++
++#ifndef BRAVE_BROWSER_LITHEN_UPDATE_LITHEN_UPDATE_H_
++#define BRAVE_BROWSER_LITHEN_UPDATE_LITHEN_UPDATE_H_
++
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/time/time.h"
++#include "url/gurl.h"
++
++class PrefRegistrySimple;
++class PrefService;
++
++namespace base {
++class Version;
++}  // namespace base
++
++namespace lithen_update {
++
++// Interruttore nelle impostazioni (Sistema). Spento: nessuna richiesta.
++inline constexpr char kEnabledPref[] = "lithen.update_check.enabled";
++// Ultimo tentativo di controllo, per non superare una richiesta al giorno.
++inline constexpr char kLastCheckPref[] = "lithen.update_check.last_check";
++// Ultima versione per cui è stato mostrato l'avviso ("1.100.60-4").
++inline constexpr char kNotifiedPref[] = "lithen.update_check.notified_version";
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
++
++// Da chiamare una volta dopo l'avvio del browser, e Stop() alla chiusura.
++void Start(PrefService* local_state);
++void Stop();
++
++// Release annunciata dal manifesto per questa piattaforma.
++struct Release {
++  std::string version;  // "1.100.60-4"
++  // Solo Windows: installer su https://www.lithen.it, SHA256 in esadecimale
++  // minuscolo e dimensione in byte.
++  GURL installer_url;
++  std::string installer_sha256;
++  int64_t installer_size = 0;
++};
++
++// Verifica firma e contenuto del manifesto. Restituisce la release da annunciare
++// se il manifesto è valido, non scaduto e più recente di own_brave/own_revision.
++std::optional<Release> NewerVersion(std::string_view manifest,
++                                        std::string_view signature,
++                                        base::Time now,
++                                        const base::Version& own_brave,
++                                        int own_revision);
++
++}  // namespace lithen_update
++
++#endif  // BRAVE_BROWSER_LITHEN_UPDATE_LITHEN_UPDATE_H_
+diff --git a/browser/lithen_update/revision.cc b/browser/lithen_update/revision.cc
+new file mode 100644
+index 000000000..dc7db3bde
+--- /dev/null
++++ b/browser/lithen_update/revision.cc
+@@ -0,0 +1,11 @@
++// Fork: revisione del fork sulla stessa versione di Brave (Task 34b).
++
++#include "brave/browser/lithen_update/revision.h"
++
++namespace lithen_update {
++
++int GetRevision() {
++  return LITHEN_REVISION;
++}
++
++}  // namespace lithen_update
+diff --git a/browser/lithen_update/revision.h b/browser/lithen_update/revision.h
+new file mode 100644
+index 000000000..3c5b65643
+--- /dev/null
++++ b/browser/lithen_update/revision.h
+@@ -0,0 +1,13 @@
++// Fork: revisione del fork sulla stessa versione di Brave (Task 34b).
++
++#ifndef BRAVE_BROWSER_LITHEN_UPDATE_REVISION_H_
++#define BRAVE_BROWSER_LITHEN_UPDATE_REVISION_H_
++
++namespace lithen_update {
++
++// LITHEN_REVISION di config/version.env; 0 se compilato senza scripts/build.sh.
++int GetRevision();
++
++}  // namespace lithen_update
++
++#endif  // BRAVE_BROWSER_LITHEN_UPDATE_REVISION_H_
+diff --git a/browser/sources.gni b/browser/sources.gni
+index 3a4182a6b..aeb40980c 100644
+--- a/browser/sources.gni
++++ b/browser/sources.gni
+@@ -771,6 +771,19 @@ if (enable_widevine) {
+   ]
+ }
+ 
++# Fork: avviso di nuova release (Task 34b, Windows dal Task 46).
++if (is_linux || is_win) {
++  brave_chrome_browser_sources += [
++    "//brave/browser/lithen_update/lithen_update.cc",
++    "//brave/browser/lithen_update/lithen_update.h",
++  ]
++  brave_chrome_browser_deps += [
++    "//brave/browser/lithen_update:revision",
++    "//crypto",
++    "//third_party/boringssl",
++  ]
++}
++
+ if (is_win) {
+   brave_chrome_browser_sources += [
+     "//brave/browser/brave_shell_integration_win.cc",
+diff --git a/chromium_src/chrome/browser/resources/settings/system_page/system_page.html.ts.lit_mangler.ts b/chromium_src/chrome/browser/resources/settings/system_page/system_page.html.ts.lit_mangler.ts
+index 7a0577c6d..53e8fc900 100644
+--- a/chromium_src/chrome/browser/resources/settings/system_page/system_page.html.ts.lit_mangler.ts
++++ b/chromium_src/chrome/browser/resources/settings/system_page/system_page.html.ts.lit_mangler.ts
+@@ -66,4 +66,16 @@ mangle((root) => {
+      <settings-toggle-button pref-key="brave.show_fullscreen_reminder"
+          label="$i18n{braveShowFullscreenReminder}">
+      </settings-toggle-button>`)
++
++  // Fork: avviso di nuova release (Task 34b). La pref esiste solo su Linux e
++  // Windows, quindi come per confirm_to_quit si monta solo lì; testo in
++  // this.lithenUpdateCheckLabel_ (system_page.ts).
++  section.insertAdjacentHTML(
++    'beforeend',
++    `\${this.lithenUpdateCheckSupported_ ? html\`
++       <div class="hr"></div>
++       <settings-toggle-button pref-key="lithen.update_check.enabled"
++           label="\${this.lithenUpdateCheckLabel_}">
++       </settings-toggle-button>
++     \` : ''}`)
+ })
+diff --git a/chromium_src/chrome/browser/resources/settings/system_page/system_page.ts b/chromium_src/chrome/browser/resources/settings/system_page/system_page.ts
+index a658ddc06..01af20e74 100644
+--- a/chromium_src/chrome/browser/resources/settings/system_page/system_page.ts
++++ b/chromium_src/chrome/browser/resources/settings/system_page/system_page.ts
+@@ -3,7 +3,7 @@
+ // License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ // You can obtain one at https://mozilla.org/MPL/2.0/.
+ 
+-import { isMac } from '//resources/js/platform.js'
++import { isLinux, isMac, isWindows } from '//resources/js/platform.js'
+ 
+ import { loadTimeData } from '../i18n_setup.js'
+ import { routes } from '../route.js'
+@@ -20,6 +20,8 @@ declare module './system_page-chromium.js' {
+   interface SettingsSystemPageElement {
+     shortcutsSupported_: boolean
+     isMac_: boolean
++    lithenUpdateCheckSupported_: boolean
++    lithenUpdateCheckLabel_: string
+     warnBeforeQuittingLabel_: string
+     onShortcutsClick_(): void
+   }
+@@ -38,6 +40,8 @@ class SettingsSystemPageElement extends SettingsSystemPageElementChromium {
+       ...super.properties,
+       shortcutsSupported_: { type: Boolean },
+       isMac_: { type: Boolean },
++      lithenUpdateCheckSupported_: { type: Boolean },
++      lithenUpdateCheckLabel_: { type: String },
+       warnBeforeQuittingLabel_: { type: String },
+     }
+   }
+@@ -45,6 +49,13 @@ class SettingsSystemPageElement extends SettingsSystemPageElementChromium {
+   override accessor shortcutsSupported_: boolean =
+       loadTimeData.getBoolean('areShortcutsSupported')
+   override accessor isMac_: boolean = isMac
++  // Fork: avviso di nuova release, solo Linux e Windows.
++  override accessor lithenUpdateCheckSupported_: boolean =
++      isLinux || isWindows
++  override accessor lithenUpdateCheckLabel_: string =
++      document.documentElement.lang.startsWith('it')
++          ? 'Avvisa quando esce una nuova versione di Lithen'
++          : 'Notify me when a new version of Lithen is available'
+ 
+   // 'warnBeforeQuitting' is only registered as a localized string on mac
+   // (see settings_localized_strings_provider.cc), so this must not be read

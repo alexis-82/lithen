@@ -1,8 +1,122 @@
+diff --git a/chrome/browser/sync/sync_service_factory.cc b/chrome/browser/sync/sync_service_factory.cc
+index 5443c5f456..79878bd860 100644
+--- a/chrome/browser/sync/sync_service_factory.cc
++++ b/chrome/browser/sync/sync_service_factory.cc
+@@ -87,6 +87,12 @@
+ #include "components/sync_preferences/pref_service_syncable.h"
+ #include "components/variations/service/google_groups_manager.h"
+ #include "content/public/browser/browser_context.h"
++#include "base/files/file_util.h"
++#include "chrome/browser/ui/simple_message_box.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "ui/base/base_window.h"
++#include "components/sync/engine/loopback_server/loopback_server.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/network_service_instance.h"
+ #include "content/public/browser/storage_partition.h"
+@@ -403,6 +409,87 @@ std::unique_ptr<syncer::SyncClient> BuildSyncClient(Profile* profile) {
+       std::make_unique<ExtensionsActivityMonitor>(profile));
+ }
+ 
++// Fork: avvisa l'utente dei problemi del file di Sync.
++// Su Windows, senza finestra di riferimento, Chromium usa il MessageBox
++// nativo, sincrono: il browser resterebbe fermo fino a OK. Si usa quindi il
++// dialogo di Chromium sull'ultima finestra attiva e, all'avvio, si aspetta
++// che la prima finestra esista.
++constexpr int kLocalSyncMessageAttempts = 60;
++
++void ShowLocalSyncMessage(std::u16string text, int attempts_left) {
++  gfx::NativeWindow parent = gfx::NativeWindow();
++#if BUILDFLAG(IS_WIN)
++  BrowserWindowInterface* browser =
++      GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
++  if (!browser || !browser->GetWindow()) {
++    if (attempts_left > 0) {
++      content::GetUIThreadTaskRunner({})->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(&ShowLocalSyncMessage, std::move(text),
++                         attempts_left - 1),
++          base::Seconds(1));
++    } else {
++      LOG(WARNING) << "Sync a file: nessuna finestra per l'avviso";
++    }
++    return;
++  }
++  parent = browser->GetWindow()->GetNativeWindow();
++#endif
++  chrome::ShowWarningMessageBoxAsync(parent, u"Sincronizzazione", text);
++}
++
++void ShowLocalSyncFileProblem(syncer::LoopbackServer::FileProblem problem,
++                              const base::FilePath& path) {
++  std::u16string message;
++  // La finestra di messaggio mostra poche righe senza scorrere: testi brevi e
++  // percorsi accorciati, altrimenti la riga del file resta nascosta.
++  // AppendRelativePath aggiunge la parte relativa in coda: si parte vuoti.
++  base::FilePath relativo;
++  base::FilePath breve = path;
++  if (base::GetHomeDir().AppendRelativePath(path, &relativo)) {
++    breve = base::FilePath(FILE_PATH_LITERAL("~")).Append(relativo);
++  }
++  switch (problem) {
++    case syncer::LoopbackServer::FileProblem::kInUse:
++      message =
++          u"Il file di sincronizzazione è in uso su un altro browser. La "
++          u"sincronizzazione riprende da sola quando l'altro browser viene "
++          u"chiuso.\n\n" + breve.AsUTF16Unsafe();
++      break;
++    case syncer::LoopbackServer::FileProblem::kChangedElsewhere:
++      message =
++          u"Il file di sincronizzazione è cambiato su un altro computer. Non "
++          u"è stato sovrascritto: le modifiche di questo browser sono in una "
++          u"copia accanto al file. Riavvia il browser per riprendere dal "
++          u"file.\n\nCopia: " + path.BaseName().AsUTF16Unsafe();
++      break;
++    case syncer::LoopbackServer::FileProblem::kMissing:
++      message =
++          u"Il file di sincronizzazione non è nella cartella. Se il client "
++          u"cloud lo sta scaricando, la sincronizzazione parte appena "
++          u"arriva.\n\n" + breve.AsUTF16Unsafe();
++      break;
++    case syncer::LoopbackServer::FileProblem::kConflictedCopy:
++      message =
++          u"Il client cloud ha creato una copia in conflitto del file di "
++          u"sincronizzazione, ma non si può unire al file: è di un'altra "
++          u"sincronizzazione o è danneggiata. Il browser non la usa.\n\n"
++          u"Copia: " + path.BaseName().AsUTF16Unsafe();
++      break;
++    case syncer::LoopbackServer::FileProblem::kConflictedCopyMerged:
++      message =
++          u"Il client cloud aveva creato una copia in conflitto del file "
++          u"di sincronizzazione: le modifiche che conteneva sono state "
++          u"unite al file. La copia è stata rinominata e puoi "
++          u"eliminarla.\n\nCopia: " + path.BaseName().AsUTF16Unsafe();
++      break;
++  }
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE, base::BindOnce(
++                     &ShowLocalSyncMessage, std::move(message),
++                     kLocalSyncMessageAttempts));
++}
++
+ std::unique_ptr<KeyedService> BuildSyncService(
+     std::optional<syncer::CreateHttpPostProviderFactory>
+         create_http_post_provider_factory_for_test,
+@@ -448,6 +535,8 @@ std::unique_ptr<KeyedService> BuildSyncService(
+   base::UmaHistogramBoolean("Sync.Local.Enabled2", local_sync_backend_enabled);
+ 
+   if (local_sync_backend_enabled) {
++    syncer::LoopbackServer::SetFileProblemCallback(
++        base::BindRepeating(&ShowLocalSyncFileProblem));
+     base::FilePath local_sync_backend_folder =
+         init_params.sync_client->GetLocalSyncBackendFolder();
+ 
 diff --git a/components/sync/engine/loopback_server/loopback_server.cc b/components/sync/engine/loopback_server/loopback_server.cc
-index 631abd9..4ddd3e8 100644
+index 631abd99c7..8d80878cf5 100644
 --- a/components/sync/engine/loopback_server/loopback_server.cc
 +++ b/components/sync/engine/loopback_server/loopback_server.cc
-@@ -11,19 +11,33 @@
+@@ -11,19 +11,35 @@
  #include <string_view>
  #include <utility>
  
@@ -22,6 +136,8 @@ index 631abd9..4ddd3e8 100644
  #include "base/logging.h"
  #include "base/metrics/histogram_macros.h"
 +#include "base/no_destructor.h"
++#include "base/process/kill.h"
++#include "base/process/process.h"
 +#include "base/process/process_handle.h"
  #include "base/numerics/clamped_math.h"
  #include "base/rand_util.h"
@@ -36,7 +152,7 @@ index 631abd9..4ddd3e8 100644
  #include "components/sync/base/data_type.h"
  #include "components/sync/base/features.h"
  #include "components/sync/engine/loopback_server/loopback_server_bookmark_migration.h"
-@@ -39,6 +53,7 @@
+@@ -39,6 +55,7 @@
  #include "components/sync/protocol/sync_entity.pb.h"
  #include "components/sync/protocol/sync_enums.pb.h"
  #include "net/base/net_errors.h"
@@ -44,7 +160,7 @@ index 631abd9..4ddd3e8 100644
  #include "net/http/http_status_code.h"
  
  using std::string;
-@@ -264,8 +279,227 @@ bool SortByVersion(const LoopbackServerEntity* lhs,
+@@ -264,8 +281,368 @@ bool SortByVersion(const LoopbackServerEntity* lhs,
    return lhs->GetVersion() < rhs->GetVersion();
  }
  
@@ -72,6 +188,8 @@ index 631abd9..4ddd3e8 100644
 +constexpr base::TimeDelta kLockExpiry = base::Minutes(15);
 +// Tempo entro cui una scrittura già avviata può non essere ancora sul disco.
 +constexpr base::TimeDelta kWriteInFlightWindow = base::Seconds(10);
++// Ogni quanto il client interroga il server, cioè ogni quanto si guarda il file.
++constexpr base::TimeDelta kFilePollInterval = base::Minutes(1);
 +
  }  // namespace
  
@@ -134,6 +252,17 @@ index 631abd9..4ddd3e8 100644
 +  if (parts[2] == net::GetHostName() && kill(pid, 0) != 0) {
 +    return false;
 +  }
++#elif BUILDFLAG(IS_WIN)
++  // Stesso controllo su Windows: processo che non esiste piu' o terminato.
++  if (parts[2] == net::GetHostName()) {
++    const base::Process process = base::Process::Open(pid);
++    int exit_code = 0;
++    if (!process.IsValid() ||
++        base::GetTerminationStatus(process.Handle(), &exit_code) !=
++            base::TERMINATION_STATUS_STILL_RUNNING) {
++      return false;
++    }
++  }
 +#endif
 +  const base::Time written =
 +      base::Time::FromMillisecondsSinceUnixEpoch(written_ms);
@@ -165,23 +294,89 @@ index 631abd9..4ddd3e8 100644
 +}
 +
 +// I client cloud creano copie come "profile (conflicted copy ...).pb" o
-+// "profile.sync-conflict-....pb". Non vengono mai caricate: si avvisa soltanto.
++// "profile.sync-conflict-....pb": contengono le modifiche fatte da un PC
++// mentre il file cambiava altrove. Se sono della stessa sincronizzazione
++// vengono unite al file, altrimenti si avvisa soltanto.
++bool LoopbackServer::IsCloudConflictedCopy(const base::FilePath& path) const {
++  const std::string stem = base::ToLowerASCII(
++      persistent_file_.BaseName().RemoveExtension().AsUTF8Unsafe());
++  const std::string name = base::ToLowerASCII(path.BaseName().AsUTF8Unsafe());
++  // Le copie ".conflict-" sono quelle di questo browser: già segnalate.
++  return base::StartsWith(name, stem) &&
++         name.find(".conflict-") == std::string::npos &&
++         !base::EndsWith(name, ".unita") &&
++         (name.find("conflict") != std::string::npos ||
++          name.find("conflitt") != std::string::npos);
++}
++
 +void LoopbackServer::ReportConflictedCopies() {
-+  const std::string stem = persistent_file_.BaseName().RemoveExtension().value();
 +  base::FileEnumerator files(persistent_file_.DirName(), /*recursive=*/false,
 +                             base::FileEnumerator::FILES);
 +  for (base::FilePath path = files.Next(); !path.empty(); path = files.Next()) {
-+    const std::string name =
-+        base::ToLowerASCII(path.BaseName().AsUTF8Unsafe());
-+    // Le copie ".conflict-" sono quelle di questo browser: già segnalate.
-+    const bool is_copy = base::StartsWith(name, base::ToLowerASCII(stem)) &&
-+                         name.find(".conflict-") == std::string::npos &&
-+                         (name.find("conflict") != std::string::npos ||
-+                          name.find("conflitt") != std::string::npos);
-+    if (is_copy && reported_copies_.insert(path).second) {
++    if (!IsCloudConflictedCopy(path) || !reported_copies_.insert(path).second) {
++      continue;
++    }
++    if (MergeConflictedCopy(path)) {
++      const base::FilePath merged = path.AddExtensionASCII("unita");
++      base::Move(path, merged);
++      ReportFileProblem(FileProblem::kConflictedCopyMerged, merged);
++    } else {
 +      ReportFileProblem(FileProblem::kConflictedCopy, path);
 +    }
 +  }
++}
++
++// Unione voce per voce. Le voci uguali nei due file sono la parte comune; tra
++// due versioni diverse della stessa voce vince la modifica più recente. Ogni
++// voce diversa riceve una nuova versione, più alta di quelle dei due file:
++// così la scaricano i browser di entrambi i rami, qualunque sia il punto a
++// cui erano arrivati.
++bool LoopbackServer::MergeConflictedCopy(const base::FilePath& path) {
++  std::string serialized;
++  sync_pb::LoopbackServerProto copy;
++  if (!base::ReadFileToString(path, &serialized) ||
++      !copy.ParseFromString(serialized) ||
++      copy.store_birthday() != store_birthday_) {
++    return false;
++  }
++  std::map<std::string, sync_pb::LoopbackServerEntity> current;
++  for (const auto& [id, entity] : entities_) {
++    entity->SerializeAsLoopbackServerEntity(&current[id]);
++  }
++  version_ = std::max(version_, copy.last_version_assigned());
++  std::set<std::string> in_copy;
++  bool changed = false;
++  for (const sync_pb::LoopbackServerEntity& entry : copy.entities()) {
++    const std::string& id = entry.entity().id_string();
++    in_copy.insert(id);
++    const auto it = current.find(id);
++    if (it != current.end() &&
++        it->second.SerializeAsString() == entry.SerializeAsString()) {
++      continue;
++    }
++    changed = true;
++    if (it != current.end() &&
++        it->second.entity().mtime() >= entry.entity().mtime()) {
++      UpdateEntityVersion(entities_[id].get());
++      continue;
++    }
++    std::unique_ptr<LoopbackServerEntity> entity =
++        LoopbackServerEntity::CreateEntityFromProto(entry);
++    if (entity && entity->GetId() == id) {
++      SaveEntity(std::move(entity));
++    }
++  }
++  for (const auto& [id, entity] : entities_) {
++    if (!in_copy.contains(id)) {
++      UpdateEntityVersion(entity.get());
++      changed = true;
++    }
++  }
++  if (changed) {
++    LOG(WARNING) << "Sync a file: copia in conflitto unita al file";
++    ScheduleSaveStateToFile();
++  }
++  return true;
 +}
 +
 +void LoopbackServer::EnterConflict() {
@@ -222,9 +417,61 @@ index 631abd9..4ddd3e8 100644
 +  return true;
 +}
 +
-+bool LoopbackServer::CheckFileBeforeUse() {
++// Il client cloud ha messo da parte come copia in conflitto l'ultimo file
++// scritto da questo browser e al suo posto ha scaricato quello di un altro
++// computer. Le modifiche di questo browser sono tutte nella copia: si adotta
++// il file e si unisce la copia, come farebbe l'altro computer.
++bool LoopbackServer::AdoptFileMergingOwnCopy() {
++  if (version_ != last_saved_version_ || !last_file_hash_) {
++    return false;
++  }
++  base::FilePath own_copy;
++  base::FileEnumerator files(persistent_file_.DirName(), /*recursive=*/false,
++                             base::FileEnumerator::FILES);
++  for (base::FilePath path = files.Next(); !path.empty(); path = files.Next()) {
++    std::string content;
++    if (IsCloudConflictedCopy(path) && !reported_copies_.contains(path) &&
++        base::ReadFileToString(path, &content) &&
++        base::FastHash(base::as_byte_span(content)) == *last_file_hash_) {
++      own_copy = path;
++      break;
++    }
++  }
++  if (own_copy.empty()) {
++    return false;
++  }
++  // Solo un file della stessa sincronizzazione: la copia si unisce soltanto
++  // a quello.
++  std::string serialized;
++  sync_pb::LoopbackServerProto file;
++  if (!base::ReadFileToString(persistent_file_, &serialized) ||
++      !file.ParseFromString(serialized) ||
++      file.store_birthday() != store_birthday_) {
++    return false;
++  }
++  sync_pb::LoopbackServerProto before;
++  SerializeState(&before);
++  entities_.clear();
++  keystore_keys_.clear();
++  if (!LoadStateFromFile()) {
++    entities_.clear();
++    keystore_keys_.clear();
++    DeSerializeState(before);
++    return false;
++  }
++  reported_copies_.insert(own_copy);
++  if (MergeConflictedCopy(own_copy)) {
++    const base::FilePath merged = own_copy.AddExtensionASCII("unita");
++    base::Move(own_copy, merged);
++    ReportFileProblem(FileProblem::kConflictedCopyMerged, merged);
++  } else {
++    ReportFileProblem(FileProblem::kConflictedCopy, own_copy);
++  }
++  return true;
++}
++
++bool LoopbackServer::CheckFileBeforeUse(bool refresh_lock) {
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  ReportConflictedCopies();
 +  if (in_conflict_) {
 +    return false;
 +  }
@@ -249,30 +496,40 @@ index 631abd9..4ddd3e8 100644
 +    return false;
 +  }
 +  in_use_reported_ = false;
-+  RefreshLock();
++  if (refresh_lock) {
++    RefreshLock();
++  }
 +
 +  const std::optional<uint64_t> on_disk = HashOfFileOnDisk();
-+  if (!on_disk || on_disk == last_file_hash_) {
-+    return true;
-+  }
-+  if (on_disk == previous_file_hash_ &&
-+      base::TimeTicks::Now() - last_serialize_time_ < kWriteInFlightWindow) {
++  if (!on_disk || on_disk == last_file_hash_ ||
++      (on_disk == previous_file_hash_ &&
++       base::TimeTicks::Now() - last_serialize_time_ <
++           kWriteInFlightWindow)) {
++    ReportConflictedCopies();
 +    return true;
 +  }
 +  if (version_ != last_saved_version_ || !FileContainsAllEntities()) {
++    if (AdoptFileMergingOwnCopy()) {
++      ReportConflictedCopies();
++      return true;
++    }
 +    EnterConflict();
 +    return false;
 +  }
 +  // Modificato altrove, con tutto ciò che è noto qui: si adotta il file.
 +  entities_.clear();
 +  keystore_keys_.clear();
-+  return LoadStateFromFile();
++  if (!LoadStateFromFile()) {
++    return false;
++  }
++  ReportConflictedCopies();
++  return true;
 +}
 +
  LoopbackServer::LoopbackServer(
      const base::FilePath& persistent_file,
      base::ImportantFileWriter::TaskRunnerOrBlockCurrentSequence
-@@ -273,6 +507,8 @@ LoopbackServer::LoopbackServer(
+@@ -273,6 +650,8 @@ LoopbackServer::LoopbackServer(
      : persistent_file_(persistent_file),
        writer_(persistent_file_,
                std::move(writer_task_runner),
@@ -281,7 +538,7 @@ index 631abd9..4ddd3e8 100644
                kHistogramSuffix) {
    DCHECK(!persistent_file_.empty());
    Init();
-@@ -280,6 +516,7 @@ LoopbackServer::LoopbackServer(
+@@ -280,6 +659,7 @@ LoopbackServer::LoopbackServer(
  
  LoopbackServer::~LoopbackServer() {
    FlushToDisk();
@@ -289,7 +546,7 @@ index 631abd9..4ddd3e8 100644
  }
  
  void LoopbackServer::Init() {
-@@ -287,6 +524,14 @@ void LoopbackServer::Init() {
+@@ -287,6 +667,14 @@ void LoopbackServer::Init() {
      return;
    }
  
@@ -304,7 +561,7 @@ index 631abd9..4ddd3e8 100644
    store_birthday_ = base::Time::Now().InMillisecondsSinceUnixEpoch();
    keystore_keys_.push_back(GenerateNewKeystoreKey());
    bookmarks_migrated_to_client_tag_hash_ = base::FeatureList::IsEnabled(
-@@ -294,6 +539,18 @@ void LoopbackServer::Init() {
+@@ -294,6 +682,18 @@ void LoopbackServer::Init() {
  
    const bool create_result = CreateDefaultPermanentItems();
    DCHECK(create_result) << "Permanent items were not created successfully.";
@@ -323,12 +580,19 @@ index 631abd9..4ddd3e8 100644
  }
  
  std::vector<uint8_t> LoopbackServer::GenerateNewKeystoreKey() const {
-@@ -377,6 +634,28 @@ net::HttpStatusCode LoopbackServer::HandleCommand(
+@@ -377,6 +777,35 @@ net::HttpStatusCode LoopbackServer::HandleCommand(
  
    response->Clear();
  
 +  // Fork: nessuna lettura o scrittura del file se è in uso o in conflitto.
-+  if (!CheckFileBeforeUse()) {
++  // Il controllo periodico non tiene il file: un browser aperto ma inattivo
++  // non deve bloccare gli altri computer.
++  const bool periodic =
++      message.message_contents() ==
++          sync_pb::ClientToServerMessage::GET_UPDATES &&
++      message.get_updates().get_updates_origin() ==
++          sync_pb::SyncEnums::PERIODIC;
++  if (!CheckFileBeforeUse(/*refresh_lock=*/!periodic)) {
 +    return net::HTTP_SERVICE_UNAVAILABLE;
 +  }
 +
@@ -352,7 +616,7 @@ index 631abd9..4ddd3e8 100644
    if (bag_of_chips_.has_value()) {
      *response->mutable_new_bag_of_chips() = *bag_of_chips_;
    }
-@@ -436,12 +715,22 @@ net::HttpStatusCode LoopbackServer::HandleCommand(
+@@ -436,20 +865,39 @@ net::HttpStatusCode LoopbackServer::HandleCommand(
                      << DataTypeSetToDebugString(throttled_datatypes_in_request);
        response->set_error_code(sync_pb::SyncEnums::THROTTLED);
        response->mutable_error()->set_error_type(sync_pb::SyncEnums::THROTTLED);
@@ -379,11 +643,17 @@ index 631abd9..4ddd3e8 100644
      } else {
        return net::HTTP_INTERNAL_SERVER_ERROR;
      }
-@@ -449,7 +738,11 @@ net::HttpStatusCode LoopbackServer::HandleCommand(
+   }
  
    response->set_store_birthday(GetStoreBirthday());
- 
+-
 -  ScheduleSaveStateToFile();
++  // Fork: il file si controlla solo quando il client chiede qualcosa. Senza
++  // questo, un browser inattivo non vedrebbe le modifiche e le copie in
++  // conflitto per ore (Chromium interroga il server ogni 8 ore).
++  response->mutable_client_command()->set_set_sync_poll_interval(
++      kFilePollInterval.InSeconds());
++
 +  // Fork: si riscrive solo se qualcosa è cambiato, per non generare traffico
 +  // inutile sul client cloud.
 +  if (version_ != last_saved_version_) {
@@ -392,7 +662,7 @@ index 631abd9..4ddd3e8 100644
    return net::HTTP_OK;
  }
  
-@@ -759,6 +1052,7 @@ bool LoopbackServer::HandleCommitRequest(
+@@ -759,6 +1207,7 @@ bool LoopbackServer::HandleCommitRequest(
    std::map<string, string> client_to_server_ids;
    string guid = commit.cache_guid();
    DataTypeSet committed_data_types;
@@ -400,7 +670,7 @@ index 631abd9..4ddd3e8 100644
  
    // TODO(pvalenzuela): Add validation of CommitMessage.entries.
    for (const sync_pb::SyncEntity& client_entity : commit.entries()) {
-@@ -772,7 +1066,8 @@ bool LoopbackServer::HandleCommitRequest(
+@@ -772,7 +1221,8 @@ bool LoopbackServer::HandleCommitRequest(
  
      const DataType entity_data_type =
          GetDataTypeFromSpecifics(client_entity.specifics());
@@ -410,7 +680,7 @@ index 631abd9..4ddd3e8 100644
        entry_response->set_response_type(sync_pb::CommitResponse::OVER_QUOTA);
        throttled_datatypes_in_request->Put(entity_data_type);
        continue;
-@@ -814,6 +1109,8 @@ void LoopbackServer::ClearServerData() {
+@@ -814,6 +1264,8 @@ void LoopbackServer::ClearServerData() {
    keystore_keys_.clear();
    store_birthday_ = base::Time::Now().InMillisecondsSinceUnixEpoch();
    base::DeleteFile(persistent_file_);
@@ -419,7 +689,7 @@ index 631abd9..4ddd3e8 100644
    Init();
  }
  
-@@ -984,6 +1281,21 @@ bool LoopbackServer::DeSerializeState(
+@@ -984,6 +1436,21 @@ bool LoopbackServer::DeSerializeState(
  
  std::optional<std::string> LoopbackServer::SerializeData() {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -441,10 +711,13 @@ index 631abd9..4ddd3e8 100644
    sync_pb::LoopbackServerProto proto;
    SerializeState(&proto);
    std::string data;
-@@ -995,6 +1307,10 @@ std::optional<std::string> LoopbackServer::SerializeData() {
+@@ -995,6 +1462,13 @@ std::optional<std::string> LoopbackServer::SerializeData() {
        "Sync.Local.FileSizeKB",
        base::saturated_cast<base::Histogram::Sample32>(
            base::ClampDiv(base::ClampAdd(data.size(), 512), 1024)));
++  // Fork: chi scrive tiene il file, anche se la scrittura viene da un
++  // controllo periodico.
++  RefreshLock();
 +  previous_file_hash_ = last_file_hash_;
 +  last_file_hash_ = base::FastHash(base::as_byte_span(data));
 +  last_saved_version_ = version_;
@@ -452,7 +725,7 @@ index 631abd9..4ddd3e8 100644
    return data;
  }
  
-@@ -1043,6 +1359,9 @@ bool LoopbackServer::LoadStateFromFile() {
+@@ -1043,6 +1517,9 @@ bool LoopbackServer::LoadStateFromFile() {
        if (!DeSerializeState(proto)) {
          return false;
        }
@@ -463,7 +736,7 @@ index 631abd9..4ddd3e8 100644
          // Save a backup of the pre-migration state file before scheduling a
          // rewrite with the migrated state.
 diff --git a/components/sync/engine/loopback_server/loopback_server.h b/components/sync/engine/loopback_server/loopback_server.h
-index 132b8da..5bae314 100644
+index 132b8da0d5..246fb3c386 100644
 --- a/components/sync/engine/loopback_server/loopback_server.h
 +++ b/components/sync/engine/loopback_server/loopback_server.h
 @@ -10,6 +10,7 @@
@@ -482,7 +755,7 @@ index 132b8da..5bae314 100644
  #include "base/values.h"
  #include "components/sync/base/data_type.h"
  #include "components/sync/engine/loopback_server/loopback_server_entity.h"
-@@ -40,6 +42,21 @@ namespace syncer {
+@@ -40,6 +42,23 @@ namespace syncer {
  // A loopback version of the Sync server used for local profile serialization.
  class LoopbackServer : public base::ImportantFileWriter::DataSerializer {
   public:
@@ -492,6 +765,8 @@ index 132b8da..5bae314 100644
 +    kChangedElsewhere,
 +    kConflictedCopy,
 +    kMissing,
++    // Copia del client cloud unita al file e rinominata in <copia>.unita.
++    kConflictedCopyMerged,
 +  };
 +  // Accanto al file, indica che l'utente ha scelto di crearne uno nuovo.
 +  static base::FilePath CreateMarkerPath(const base::FilePath& file);
@@ -504,13 +779,16 @@ index 132b8da..5bae314 100644
    class ObserverForTests {
     public:
      virtual ~ObserverForTests() = default;
-@@ -289,6 +306,30 @@ class LoopbackServer : public base::ImportantFileWriter::DataSerializer {
+@@ -289,6 +308,34 @@ class LoopbackServer : public base::ImportantFileWriter::DataSerializer {
    // The file used to store the local sync data.
    const base::FilePath persistent_file_;
  
 +  // Fork: controllo dei conflitti del file.
 +  // Restituisce false se il file non va né letto né scritto ora.
-+  bool CheckFileBeforeUse();
++  // `refresh_lock` falso per i controlli periodici, che non tengono il file.
++  bool CheckFileBeforeUse(bool refresh_lock);
++  bool IsCloudConflictedCopy(const base::FilePath& path) const;
++  bool AdoptFileMergingOwnCopy();
 +  bool IsInUseElsewhere() const;
 +  bool FileContainsAllEntities() const;
 +  bool HasCustomPassphrase(const sync_pb::CommitMessage& commit) const;
@@ -520,6 +798,7 @@ index 132b8da..5bae314 100644
 +  void RefreshLock();
 +  void ReleaseLock();
 +  void ReportConflictedCopies();
++  bool MergeConflictedCopy(const base::FilePath& path);
 +  void EnterConflict();
 +  std::optional<uint64_t> HashOfFileOnDisk() const;
 +  std::optional<uint64_t> last_file_hash_;
@@ -534,81 +813,4 @@ index 132b8da..5bae314 100644
 +
    // Used to limit the rate of file rewrites due to updates.
    base::ImportantFileWriter writer_;
- 
-diff --git a/chrome/browser/sync/sync_service_factory.cc b/chrome/browser/sync/sync_service_factory.cc
-index 5443c5f..9e32530 100644
---- a/chrome/browser/sync/sync_service_factory.cc
-+++ b/chrome/browser/sync/sync_service_factory.cc
-@@ -87,6 +87,9 @@
- #include "components/sync_preferences/pref_service_syncable.h"
- #include "components/variations/service/google_groups_manager.h"
- #include "content/public/browser/browser_context.h"
-+#include "base/files/file_util.h"
-+#include "chrome/browser/ui/simple_message_box.h"
-+#include "components/sync/engine/loopback_server/loopback_server.h"
- #include "content/public/browser/browser_thread.h"
- #include "content/public/browser/network_service_instance.h"
- #include "content/public/browser/storage_partition.h"
-@@ -403,6 +406,53 @@ std::unique_ptr<syncer::SyncClient> BuildSyncClient(Profile* profile) {
-       std::make_unique<ExtensionsActivityMonitor>(profile));
- }
- 
-+// Fork: avvisa l'utente dei problemi del file di Sync.
-+void ShowLocalSyncFileProblem(syncer::LoopbackServer::FileProblem problem,
-+                              const base::FilePath& path) {
-+  std::u16string message;
-+  // La finestra di messaggio mostra poche righe senza scorrere: testi brevi e
-+  // percorsi accorciati, altrimenti la riga del file resta nascosta.
-+  base::FilePath breve = path;
-+  base::FilePath home = base::GetHomeDir();
-+  if (home.AppendRelativePath(path, &breve)) {
-+    breve = base::FilePath(FILE_PATH_LITERAL("~")).Append(breve);
-+  }
-+  switch (problem) {
-+    case syncer::LoopbackServer::FileProblem::kInUse:
-+      message =
-+          u"Il file di sincronizzazione è in uso su un altro browser. La "
-+          u"sincronizzazione riprende da sola quando l'altro browser viene "
-+          u"chiuso.\n\n" + breve.AsUTF16Unsafe();
-+      break;
-+    case syncer::LoopbackServer::FileProblem::kChangedElsewhere:
-+      message =
-+          u"Il file di sincronizzazione è cambiato su un altro computer. Non "
-+          u"è stato sovrascritto: le modifiche di questo browser sono in una "
-+          u"copia accanto al file. Riavvia il browser per riprendere dal "
-+          u"file.\n\nCopia: " + path.BaseName().AsUTF16Unsafe();
-+      break;
-+    case syncer::LoopbackServer::FileProblem::kMissing:
-+      message =
-+          u"Il file di sincronizzazione non è nella cartella. Se il client "
-+          u"cloud lo sta scaricando, la sincronizzazione parte appena "
-+          u"arriva.\n\n" + breve.AsUTF16Unsafe();
-+      break;
-+    case syncer::LoopbackServer::FileProblem::kConflictedCopy:
-+      message =
-+          u"Il client cloud ha creato una copia in conflitto del file di "
-+          u"sincronizzazione. Il browser non la usa: puoi eliminarla.\n\n"
-+          u"Copia: " + path.BaseName().AsUTF16Unsafe();
-+      break;
-+  }
-+  content::GetUIThreadTaskRunner({})->PostTask(
-+      FROM_HERE, base::BindOnce(
-+                     [](const std::u16string& text) {
-+                       chrome::ShowWarningMessageBoxAsync(
-+                           gfx::NativeWindow(), u"Sincronizzazione", text);
-+                     },
-+                     std::move(message)));
-+}
-+
- std::unique_ptr<KeyedService> BuildSyncService(
-     std::optional<syncer::CreateHttpPostProviderFactory>
-         create_http_post_provider_factory_for_test,
-@@ -448,6 +498,8 @@ std::unique_ptr<KeyedService> BuildSyncService(
-   base::UmaHistogramBoolean("Sync.Local.Enabled2", local_sync_backend_enabled);
- 
-   if (local_sync_backend_enabled) {
-+    syncer::LoopbackServer::SetFileProblemCallback(
-+        base::BindRepeating(&ShowLocalSyncFileProblem));
-     base::FilePath local_sync_backend_folder =
-         init_params.sync_client->GetLocalSyncBackendFolder();
  

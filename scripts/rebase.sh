@@ -8,6 +8,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=host.sh
+source "$ROOT/scripts/host.sh"
 TAG="${1:-}"
 BRAVE="$ROOT/work/src/brave"
 VERSION_ENV="$ROOT/config/version.env"
@@ -22,7 +24,7 @@ if [[ "$TAG" == "$BRAVE_CORE_TAG" ]]; then
 fi
 
 echo "== 1/5 tolgo il marchio e le patch del fork"
-python3 -I "$ROOT/scripts/apply-branding.py" --togli
+"$PYTHON" -I "$ROOT/scripts/apply-branding.py" --togli
 "$ROOT/scripts/apply-patches.sh" --togli
 if [[ -n "$(git -C "$BRAVE" status --porcelain --untracked-files=no)" ]]; then
   echo "work/src/brave ha modifiche che non vengono dalle patch del fork:" >&2
@@ -35,7 +37,7 @@ echo "== 2/5 brave-core su $TAG"
 git -C "$BRAVE" fetch --depth 1 "$REPO" "refs/tags/$TAG:refs/tags/$TAG"
 git -C "$BRAVE" checkout --detach "$TAG"
 
-CHROMIUM="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["config"]["projects"]["chrome"]["tag"])' "$BRAVE/package.json")"
+CHROMIUM="$("$PYTHON" -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["config"]["projects"]["chrome"]["tag"])' "$BRAVE/package.json")"
 echo "== 3/5 config/version.env: $TAG, Chromium $CHROMIUM, revisione 1"
 sed -i -e "s/^BRAVE_CORE_TAG=.*/BRAVE_CORE_TAG=$TAG/" -e "s/^CHROMIUM_VERSION=.*/CHROMIUM_VERSION=$CHROMIUM/" \
   -e "s/^LITHEN_REVISION=.*/LITHEN_REVISION=1/" "$VERSION_ENV"
@@ -47,13 +49,17 @@ git -C "$ROOT/work/src" fetch --depth 1 --no-tags origin "+refs/tags/${CHROMIUM}
 # Il sync scrive la versione in chrome/VERSION secondo brave.env
 # (ignore_patch_version_number): serve la configurazione del fork.
 cp "$ROOT/config/brave.env" "$ROOT/work/src/brave/.env"
-"$ROOT/scripts/container.sh" bash -c 'cd /work/src/brave && pnpm run sync --no-history'
+if ((HOST_WINDOWS)); then
+  (cd "$BRAVE" && pnpm run sync --no-history)
+else
+  "$ROOT/scripts/container.sh" bash -c 'cd /work/src/brave && pnpm run sync --no-history'
+fi
 
 echo "== 5/5 riapplico le patch e il marchio del fork"
 # Il marchio va applicato anche se qualche patch è in conflitto.
 patch_ok=1
 "$ROOT/scripts/apply-patches.sh" --continua || patch_ok=0
-python3 -I "$ROOT/scripts/apply-branding.py" || patch_ok=0
+"$PYTHON" -I "$ROOT/scripts/apply-branding.py" || patch_ok=0
 if [ "$patch_ok" = 0 ]; then
   cat >&2 <<EOF
 

@@ -32,6 +32,11 @@ COMPONENTS = {
     "ZxcvbnData": "ojhpjlocmbogdgmfpkhlaaeamibhnphh",
 }
 
+# Piattaforma dichiarata al server degli aggiornamenti: quella su cui gira lo script,
+# cioè quella della build accanto a cui vanno i componenti.
+OS = ({"os": "win", "arch": "x64", "platform": "Windows"} if sys.platform == "win32"
+      else {"os": "linux", "arch": "x86_64", "platform": "Linux"})
+
 
 class Rejected(Exception):
     """Il pacchetto non supera le verifiche."""
@@ -47,12 +52,12 @@ def chromium_version():
 def check_for_updates(app_id, version):
     body = {
         "request": {
-            "@os": "linux",
+            "@os": OS["os"],
             "@updater": "chromiumcrx",
             "acceptformat": "crx3",
             "app": [{"appid": app_id, "enabled": True, "updatecheck": {}, "version": "0.0.0.0"}],
-            "arch": "x86_64",
-            "os": {"arch": "x86_64", "platform": "Linux"},
+            "arch": OS["arch"],
+            "os": {"arch": "x86_64", "platform": OS["platform"]},
             "prodversion": version,
             "protocol": "3.1",
             "requestid": "{%s}" % uuid.uuid4(),

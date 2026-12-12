@@ -6,21 +6,23 @@
 # fatto scadere a mano, come dopo 15 minuti di inattività.
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-P="${BRAVE_FORK_PROVE:-/tmp/brave-fork-prove}"
+# shellcheck source=../../scripts/host.sh
+source "$S/../../scripts/host.sh"
+P="${BRAVE_FORK_PROVE:-$PROVE_PREDEFINITA}"
 T=$P/sync-ora
-BIN="$S/../../work/src/out/Static/brave"
+BIN="${BIN:-$BIN_PREDEFINITO}"
 EVAL="node $S/cdp-eval.mjs"
 F=$T/cloud/profile.pb
 PP='PassphraseFinta-Ora-Robusta'
 pausa() { timeout "$1" tail -f /dev/null; }
-prefs() { mkdir -p "$T/$1/Default"; printf '{"sync":{"enable_local_sync_backend":true,"local_sync_backend_dir":"%s"}}\n' "$F" > "$T/$1/Default/Preferences"; }
+prefs() { mkdir -p "$T/$1/Default"; printf '{"sync":{"enable_local_sync_backend":true,"local_sync_backend_dir":"%s"}}\n' "$(percorso_nativo "$F")" > "$T/$1/Default/Preferences"; }
 avvia() {
-  bwrap --die-with-parent --dev-bind / / --tmpfs /etc/brave -- "$BIN" --user-data-dir="$T/$1" --remote-debugging-port="$2" --no-first-run >> "$T/$1.log" 2>&1 &
+  esegui_browser "$BIN" --user-data-dir="$T/$1" --remote-debugging-port="$2" --no-first-run >> "$T/$1.log" 2>&1 &
   eval "PID_$1=$!"; pausa 12
 }
 chiudi() {
   local porta=9391; [[ "$1" == B ]] && porta=9392
-  curl -s --max-time 5 "http://127.0.0.1:$porta/json/list" | python3 -I -c "
+  curl -s --max-time 5 "http://127.0.0.1:$porta/json/list" | "$PYTHON" -I -c "
 import json,sys,urllib.request
 for p in json.load(sys.stdin):
     if p['type']=='page': urllib.request.urlopen('http://127.0.0.1:$porta/json/close/'+p['id']).read()
@@ -57,7 +59,7 @@ elenco 9392
 ultima 9392
 
 echo "=== 3. Il blocco di B scade (come dopo 15 minuti di inattività)"
-python3 -I - "$F.lock" <<'EOF'
+"$PYTHON" -I - "$F.lock" <<'EOF'
 import sys, time
 p = sys.argv[1]
 r = open(p).read().split('\n')
@@ -80,5 +82,5 @@ elenco 9392
 ultima 9392
 chiudi B
 grep -aE 'FATAL|Check failed' "$T"/*.log | cut -c1-170 | head -4
-echo "residui: $(pgrep -f "[u]ser-data-dir=$T/" | wc -l)"
+echo "residui: $(processi_browser "$T")"
 echo fine

@@ -1,0 +1,55 @@
+diff --git a/chrome/tools/build/win/create_installer_archive.py b/chrome/tools/build/win/create_installer_archive.py
+index d11825421e..9cb4dc25f2 100755
+--- a/chrome/tools/build/win/create_installer_archive.py
++++ b/chrome/tools/build/win/create_installer_archive.py
+@@ -178,12 +178,50 @@ def CopyAllFilesToStagingDir(
+             config, 'FFMPEG', staging_dir, build_dir, verbose
+         )
+ 
++    CopyForkData(config, staging_dir, build_dir)
++
+     # If build_time specified, overwrite it to every object in the
+     # staging folder, making the compressed package deterministic.
+     if options.build_time:
+         OverwriteStagingBuildTime(options.build_time)
+ 
+ 
++# Fork: dati accanto a chrome.dll preparati dagli script del fork (componenti
++# di sicurezza, dati di privacy di Brave, liste e script di Shields), che il
++# browser legge dalla cartella del modulo (Application\<versione>\).
++# Obbligatori: senza, il browser andrebbe in rete a cercarli o non li avrebbe.
++# Niente dizionari: su Windows il correttore è quello di sistema.
++FORK_DATA_FOLDERS = (
++    'CertificateRevocation',
++    'PKIMetadata',
++    'FileTypePolicies',
++    'SafetyTips',
++    'SSLErrorAssistant',
++    'Crowd Deny',
++    'ZxcvbnData',
++    'afalakplffnnnlkncjhbmahjfjhmlkal',
++    'nlpaeekllejnmhoonlpcefpfnpbajbpe',
++    'cemdlagocoimleflkfkjoihojfainiho',
++    'fork_adblock',
++)
++
++
++def CopyForkData(config, staging_dir, build_dir):
++    version_dir = os.path.join(staging_dir, config.get('GENERAL', 'chrome.dll'))
++    for folder in FORK_DATA_FOLDERS:
++        src = os.path.join(build_dir, folder)
++        if not os.path.isdir(src):
++            raise Exception('Dati del fork mancanti: %s (script dei dati '
++                            'del fork da lanciare su questa build)' % src)
++        dst = os.path.join(version_dir, folder)
++        shutil.rmtree(dst, ignore_errors=True)
++        shutil.copytree(src, dst)
++        for root, _, files in os.walk(src):
++            for name in files:
++                g_archive_inputs.append(
++                    os.path.relpath(os.path.join(root, name), build_dir))
++
++
+ # The 'ConfigParser' makes all strings lowercase - which works fine on
+ # a cases-insensitive NTFS partition, but makes no sense when trying to build
+ # mini_installer.exe on a linux box. This function can be used to make glob
